@@ -1,0 +1,33 @@
+# Environment variables & secrets
+.env
+*.env
+*.pem
+*.key
+*.pfx
+*.p12
+
+# Local runtime data, sessions & screenshot cache
+ai-orchestrator/data/
+ai-orchestrator/.cache/
+*.db
+*.sqlite
+*.sqlite3
+*.log
+
+# Scratch / temporary scripts
+tmp_*.py
+
+# Python Virtual Environments & cache
+.venv/
+__pycache__/
+*.py[cod]
+
+# .NET / C# Build outputs & IDE state
+**/bin/
+**/obj/
+.vs/
+*.user
+*.suo
+TestResults/
+publish/
+artifacts/

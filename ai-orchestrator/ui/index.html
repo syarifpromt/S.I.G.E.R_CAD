@@ -1,0 +1,486 @@
+<!DOCTYPE html>
+<html lang="id">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+  <title>S.I.G.E.R. CAD · Asisten CAD Parametrik</title>
+  <link rel="stylesheet" href="/styles.css" />
+</head>
+<body class="theme-dark">
+  <div id="app" class="app-container mode-compact">
+    
+    <!-- Top Navigation Bar -->
+    <header class="topbar">
+      <div class="topbar-left">
+        <button id="btn-toggle-sidebar" class="icon-btn" title="Buka navigasi">
+          <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <line x1="3" y1="12" x2="21" y2="12"></line>
+            <line x1="3" y1="6" x2="21" y2="6"></line>
+            <line x1="3" y1="18" x2="21" y2="18"></line>
+          </svg>
+        </button>
+      </div>
+
+      <div class="topbar-center">
+        <button id="btn-folder-pill" class="folder-pill" title="Pilih atau Ganti Folder Proyek">
+          <span class="folder-icon" aria-hidden="true">
+            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M3 7.5A1.5 1.5 0 0 1 4.5 6H10l2 2h7.5A1.5 1.5 0 0 1 21 9.5v8a1.5 1.5 0 0 1-1.5 1.5h-15A1.5 1.5 0 0 1 3 17.5z"></path>
+              <path d="M3 10h18"></path>
+            </svg>
+          </span>
+          <span id="folder-pill-label" class="folder-label">Pilih Folder Proyek</span>
+          <span class="folder-change-hint">· Ganti</span>
+        </button>
+      </div>
+
+      <div class="topbar-right">
+        <button id="btn-toggle-width" class="icon-btn" title="Perlebar tampilan" aria-label="Perlebar tampilan" aria-pressed="false">
+          <svg class="width-icon-expand" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M10 10 4 4"></path>
+            <path d="M4 8V4h4"></path>
+            <path d="m14 14 6 6"></path>
+            <path d="M16 20h4v-4"></path>
+          </svg>
+          <svg class="width-icon-compact is-hidden" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M4 4 11 11"></path>
+            <path d="M7 11h4V7"></path>
+            <path d="M20 20 13 13"></path>
+            <path d="M17 13h-4v4"></path>
+          </svg>
+        </button>
+        <button id="btn-toggle-theme" class="icon-btn" title="Ganti tema terang atau gelap">
+          <!-- Moon Icon (Dark Mode active) -->
+          <svg class="icon-moon" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"></path>
+          </svg>
+          <!-- Sun Icon (Light Mode active) -->
+          <svg class="icon-sun" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <circle cx="12" cy="12" r="5"></circle>
+            <line x1="12" y1="1" x2="12" y2="3"></line>
+            <line x1="12" y1="21" x2="12" y2="23"></line>
+            <line x1="4.22" y1="4.22" x2="5.64" y2="5.64"></line>
+            <line x1="18.36" y1="18.36" x2="19.78" y2="19.78"></line>
+            <line x1="1" y1="12" x2="3" y2="12"></line>
+            <line x1="21" y1="12" x2="23" y2="12"></line>
+            <line x1="4.22" y1="19.78" x2="5.64" y2="18.36"></line>
+            <line x1="18.36" y1="5.64" x2="19.78" y2="4.22"></line>
+          </svg>
+        </button>
+      </div>
+    </header>
+
+    <!-- Slide-over Sidebar Drawer -->
+    <div id="sidebar-backdrop" class="sidebar-backdrop"></div>
+    <aside id="sidebar" class="sidebar-drawer">
+      <div class="sidebar-header">
+        <div class="sidebar-title-row">
+          <div class="sidebar-brand-lockup">
+            <img src="/assets/logo.png" alt="" class="sidebar-logo" aria-hidden="true" />
+            <span class="sidebar-brand">S.I.G.E.R. CAD</span>
+          </div>
+          <button id="btn-close-sidebar" class="icon-btn-sm" title="Tutup">✕</button>
+        </div>
+        <button id="btn-new-chat" class="btn-primary-action">
+          <span aria-hidden="true">+</span> Desain Baru
+        </button>
+      </div>
+
+      <div class="sidebar-scroll">
+        <!-- Project Section -->
+        <div class="sidebar-section">
+          <div class="section-title">PROYEK AKTIF</div>
+          <div class="project-box">
+            <div id="sidebar-project-name" class="project-name">Belum Ada Folder</div>
+            <div id="sidebar-project-path" class="project-path">-</div>
+            <button id="btn-sidebar-pick-folder" class="btn-secondary-action">
+              Ganti Folder Proyek
+            </button>
+          </div>
+        </div>
+
+        <!-- Detected SLDPRT files -->
+        <div class="sidebar-section">
+          <div class="section-header-row">
+            <span class="section-title">FILE PART (.SLDPRT)</span>
+            <div class="section-header-actions">
+              <span id="sldprt-count-badge" class="badge">0</span>
+              <button id="btn-toggle-sldprt" class="section-toggle-btn" type="button" aria-expanded="false" title="Tampilkan atau sembunyikan daftar file part">Lihat ▾</button>
+            </div>
+          </div>
+          <div id="sldprt-file-list" class="sldprt-list collapsed">
+            <div class="empty-list-hint">Tidak ada file .SLDPRT</div>
+          </div>
+        </div>
+
+        <!-- Chat Sessions History -->
+        <div class="sidebar-section">
+          <div class="section-header-row">
+            <span class="section-title">RIWAYAT OBROLAN</span>
+            <span id="chat-count-badge" class="badge">0</span>
+          </div>
+          <div id="chat-session-list" class="chat-list">
+            <!-- Dynamic chats injected here -->
+          </div>
+        </div>
+      </div>
+
+      <div class="sidebar-footer">
+        <div class="sidebar-app-meta">
+          <span class="sidebar-version">S.I.G.E.R. CAD · v3.6.8</span>
+          <span class="sidebar-copyright">© 2026 Syarif Hidayatullah</span>
+        </div>
+      </div>
+    </aside>
+
+    <!-- Main Chat Stream Area -->
+    <main id="chat-messages" class="chat-messages">
+      <!-- Empty State Hero (Hidden once messages exist) -->
+      <div id="empty-state" class="empty-state">
+        <div class="logo-wrapper">
+          <img src="/assets/logo.png" alt="Logo S.I.G.E.R. CAD" class="siger-logo" onerror="this.style.display='none'; document.getElementById('logo-fallback-svg').style.display='block';" />
+          <svg id="logo-fallback-svg" class="logo-fallback" width="72" height="72" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" style="display:none;">
+            <polygon points="12 2 2 7 12 12 22 7 12 2"></polygon>
+            <polyline points="2 17 12 22 22 17"></polyline>
+            <polyline points="2 12 12 17 22 12"></polyline>
+          </svg>
+        </div>
+        <h1 class="brand-title">S.I.G.E.R. CAD</h1>
+        <p class="brand-expansion">Smart Industrial Generative Engineering &amp; Rendering</p>
+        <p class="brand-subtitle">Asisten AI untuk pemodelan parametrik di SOLIDWORKS.</p>
+        <p class="brand-guidance">Jelaskan desain Anda atau lampirkan gambar untuk memulai.</p>
+      </div>
+    </main>
+
+    <!-- Floating CAD Execution Stepper (Real-time live progress) -->
+    <div id="cad-stepper-container" class="cad-stepper-container hidden">
+      <div class="stepper-header" id="stepper-toggle">
+        <div class="stepper-title-row">
+          <span class="stepper-spinner"></span>
+          <span id="stepper-status-text" class="stepper-status-text">Memproses perintah CAD...</span>
+        </div>
+        <div class="stepper-header-right">
+          <span id="stepper-model-badge" class="stepper-model-badge">gemini-3.6-flash</span>
+          <span id="stepper-step-counter" class="stepper-step-counter">0 aksi</span>
+          <span class="stepper-arrow">⌄</span>
+        </div>
+      </div>
+      <div id="stepper-details" class="stepper-details">
+        <ul id="stepper-log-list" class="stepper-log-list"></ul>
+      </div>
+    </div>
+
+    <!-- Docked Composer Card -->
+    <footer class="composer-card-wrapper">
+      <div class="composer-card" id="composer-card">
+        <!-- Compact Monochrome Model Popover (Opens upward, right-aligned) -->
+        <div id="model-popover" class="model-popover" role="dialog" aria-label="Pengaturan Model" aria-hidden="true">
+          <div class="model-popover-header">
+            <div>
+              <h2 class="model-popover-title">Model AI</h2>
+              <p class="model-popover-description">Pilih model dan tingkat penalaran untuk desain CAD.</p>
+            </div>
+          </div>
+          <div id="provider-switch" class="provider-switch" role="tablist" aria-label="Pilih penyedia AI">
+            <button
+              type="button"
+              id="btn-provider-gemini"
+              class="provider-switch-btn active"
+              data-provider="gemini"
+              role="tab"
+              aria-selected="true"
+            >Gemini</button>
+            <button
+              type="button"
+              id="btn-provider-deepseek"
+              class="provider-switch-btn"
+              data-provider="deepseek"
+              role="tab"
+              aria-selected="false"
+            >DeepSeek API</button>
+            <button
+              type="button"
+              id="btn-provider-nararouter"
+              class="provider-switch-btn"
+              data-provider="nararouter"
+              role="tab"
+              aria-selected="false"
+            >NaraRouter</button>
+            <button
+              type="button"
+              id="btn-provider-mecutin"
+              class="provider-switch-btn"
+              data-provider="mecutin"
+              role="tab"
+              aria-selected="false"
+            >Mecutin</button>
+            <button
+              type="button"
+              id="btn-provider-sandbase"
+              class="provider-switch-btn"
+              data-provider="sandbase"
+              role="tab"
+              aria-selected="false"
+            >SandBase</button>
+            <button
+              type="button"
+              id="btn-provider-openrouter"
+              class="provider-switch-btn"
+              data-provider="openrouter"
+              role="tab"
+              aria-selected="false"
+            >OpenRouter</button>
+            <button
+              type="button"
+              id="btn-provider-ninerouter"
+              class="provider-switch-btn"
+              data-provider="ninerouter"
+              role="tab"
+              aria-selected="false"
+            >9Router</button>
+          </div>
+
+          <div id="gemini-settings-section" class="popover-slider-section">
+            <div class="popover-model-meta">
+              <span id="popover-active-model" class="popover-active-model">Gemini 3 Flash</span>
+              <span id="popover-thinking-hint" class="popover-thinking-hint">Penalaran sedang</span>
+            </div>
+
+            <div class="tier-slider-wrap">
+              <div
+                id="tier-slider-track"
+                class="tier-slider-track"
+                role="slider"
+                tabindex="0"
+                aria-label="Pilih Level Model AI"
+                aria-valuemin="0"
+                aria-valuemax="3"
+                aria-valuenow="1"
+                aria-valuetext="Sedang"
+              >
+                <div id="tier-track-rail" class="tier-track-rail">
+                  <div class="tier-track-bg"></div>
+                  <div id="tier-track-fill" class="tier-track-fill" style="width: 33.3333%;"></div>
+                  <button type="button" class="tier-stop passed" data-index="0" data-tier="low" style="left: 0%;" aria-label="Level Rendah" title="Rendah — Penalaran minimal">
+                    <span class="tier-stop-dot"></span>
+                  </button>
+                  <button type="button" class="tier-stop active" data-index="1" data-tier="medium" style="left: 33.3333%;" aria-label="Level Sedang" title="Sedang — Penalaran sedang">
+                    <span class="tier-stop-dot"></span>
+                  </button>
+                  <button type="button" class="tier-stop" data-index="2" data-tier="high" style="left: 66.6667%;" aria-label="Level Tinggi" title="Tinggi — Penalaran tinggi">
+                    <span class="tier-stop-dot"></span>
+                  </button>
+                  <button type="button" class="tier-stop" data-index="3" data-tier="ultra_high" style="left: 100%;" aria-label="Level Maksimal" title="Maksimal — Penalaran paling mendalam">
+                    <span class="tier-stop-dot"></span>
+                  </button>
+                  <div id="tier-slider-thumb" class="tier-slider-thumb" style="left: 33.3333%;"></div>
+                </div>
+              </div>
+              <div class="tier-slider-labels">
+                <button type="button" class="tier-label-btn" data-index="0" data-tier="low" style="left: 0%;">Rendah</button>
+                <button type="button" class="tier-label-btn active" data-index="1" data-tier="medium" style="left: 33.3333%;">Sedang</button>
+                <button type="button" class="tier-label-btn" data-index="2" data-tier="high" style="left: 66.6667%;">Tinggi</button>
+                <button type="button" class="tier-label-btn" data-index="3" data-tier="ultra_high" style="left: 100%;">Maksimal</button>
+              </div>
+            </div>
+          </div>
+
+          <div id="deepseek-settings-section" class="deepseek-settings-section" hidden>
+            <div class="popover-model-meta">
+              <span id="deepseek-display-name" class="popover-active-model">DeepSeek Flash (Direct)</span>
+              <span id="deepseek-status-badge" class="deepseek-status-badge">Memeriksa status...</span>
+            </div>
+            <div class="deepseek-meta-row">
+              <code id="deepseek-model-id" class="deepseek-model-id">deepseek-flash</code>
+              <span class="deepseek-endpoint-label">api.deepseek.com</span>
+            </div>
+          </div>
+
+          <div id="nararouter-settings-section" class="deepseek-settings-section" hidden>
+            <div class="popover-model-meta">
+              <span id="nararouter-display-name" class="popover-active-model">NaraRouter</span>
+              <span id="nararouter-status-badge" class="deepseek-status-badge">Memeriksa status...</span>
+            </div>
+            <div class="deepseek-model-control">
+              <span id="nararouter-model-label" class="model-field-label">Model yang digunakan</span>
+              <div class="deepseek-meta-row">
+                <div class="model-select-wrap" data-model-dropdown>
+                  <select id="nararouter-model-select" class="native-model-select" hidden aria-hidden="true" tabindex="-1">
+                    <option value="agnes-2.5-flash">agnes-2.5-flash</option>
+                  </select>
+                  <button
+                    type="button"
+                    id="nararouter-model-trigger"
+                    class="model-select-trigger"
+                    aria-haspopup="listbox"
+                    aria-expanded="false"
+                    aria-controls="nararouter-model-options"
+                    aria-labelledby="nararouter-model-label nararouter-model-value"
+                  >
+                    <span id="nararouter-model-value" class="model-select-value">agnes-2.5-flash</span>
+                    <svg class="model-select-chevron" viewBox="0 0 24 24" fill="none" aria-hidden="true">
+                      <path d="m7 10 5 5 5-5" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"></path>
+                    </svg>
+                  </button>
+                  <div
+                    id="nararouter-model-options"
+                    class="model-select-menu"
+                    role="listbox"
+                    aria-labelledby="nararouter-model-label"
+                    hidden
+                  ></div>
+                </div>
+                <span class="deepseek-endpoint-label">router.bynara.id</span>
+              </div>
+            </div>
+          </div>
+
+          <div id="mecutin-settings-section" class="deepseek-settings-section" hidden>
+            <div class="popover-model-meta">
+              <span id="mecutin-display-name" class="popover-active-model">DeepSeek V4.1 Flash (Mecutin)</span>
+              <span id="mecutin-status-badge" class="deepseek-status-badge">Memeriksa status...</span>
+            </div>
+            <div class="deepseek-meta-row">
+              <code id="mecutin-model-id" class="deepseek-model-id">deepseek-v4.1-flash</code>
+              <span class="deepseek-endpoint-label">Endpoint Mecutin</span>
+            </div>
+          </div>
+
+          <div id="sandbase-settings-section" class="deepseek-settings-section" hidden>
+            <div class="popover-model-meta">
+              <span id="sandbase-display-name" class="popover-active-model">DeepSeek V4.1 Flash (SandBase)</span>
+              <span id="sandbase-status-badge" class="deepseek-status-badge">Memeriksa status...</span>
+            </div>
+            <div class="deepseek-meta-row">
+              <code id="sandbase-model-id" class="deepseek-model-id">deepseek/deepseek-v4.1-flash</code>
+              <span class="deepseek-endpoint-label">Endpoint SandBase</span>
+            </div>
+          </div>
+
+          <div id="openrouter-settings-section" class="deepseek-settings-section" hidden>
+            <div class="popover-model-meta">
+              <span id="openrouter-display-name" class="popover-active-model">Nemotron 3.5 Embed 1B (OpenRouter)</span>
+              <span id="openrouter-status-badge" class="deepseek-status-badge">Memeriksa status...</span>
+            </div>
+            <div class="deepseek-meta-row">
+              <code id="openrouter-model-id" class="deepseek-model-id">nvidia/nemotron-3.5-embed-1b:free</code>
+              <span class="deepseek-endpoint-label">Endpoint OpenRouter</span>
+            </div>
+          </div>
+
+          <div id="ninerouter-settings-section" class="deepseek-settings-section" hidden>
+            <div class="deepseek-model-control">
+              <span id="ninerouter-model-label" class="model-field-label">Model yang digunakan</span>
+              <div class="deepseek-meta-row">
+                <div class="model-select-wrap" data-model-dropdown>
+                  <select id="ninerouter-model-select" class="native-model-select" hidden aria-hidden="true" tabindex="-1">
+                    <option value="SIGER_CAD">Auto</option>
+                  </select>
+                  <button
+                    type="button"
+                    id="ninerouter-model-trigger"
+                    class="model-select-trigger"
+                    aria-haspopup="listbox"
+                    aria-expanded="false"
+                    aria-controls="ninerouter-model-options"
+                    aria-labelledby="ninerouter-model-label ninerouter-model-value"
+                  >
+                    <span id="ninerouter-model-value" class="model-select-value">Auto</span>
+                    <svg class="model-select-chevron" viewBox="0 0 24 24" fill="none" aria-hidden="true">
+                      <path d="m7 10 5 5 5-5" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"></path>
+                    </svg>
+                  </button>
+                  <div
+                    id="ninerouter-model-options"
+                    class="model-select-menu"
+                    role="listbox"
+                    aria-labelledby="ninerouter-model-label"
+                    hidden
+                  ></div>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <!-- Thumbnail preview strip for uploaded images -->
+        <div id="upload-preview-strip" class="upload-preview-strip hidden"></div>
+
+        <!-- Row 1: Compact Auto-grow Textarea -->
+        <textarea
+          id="chat-input"
+          class="chat-textarea"
+          rows="1"
+          aria-label="Spesifikasi desain CAD"
+          placeholder="Jelaskan desain atau spesifikasi CAD yang ingin Anda buat..."
+        ></textarea>
+
+        <!-- Row 2: Slim Action Row -->
+        <div class="composer-action-row">
+          <div class="action-left">
+            <label class="icon-action-btn" title="Unggah Gambar / Sketsa / Foto Komponen">
+              <input type="file" id="file-input" accept="image/png,image/jpeg,image/webp" multiple hidden />
+              <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                <line x1="12" y1="5" x2="12" y2="19"></line>
+                <line x1="5" y1="12" x2="19" y2="12"></line>
+              </svg>
+            </label>
+            <span id="upload-count-indicator" class="upload-indicator hidden">0 gbr</span>
+          </div>
+
+          <div class="action-right">
+            <!-- Monochrome Trigger Button -->
+            <button
+              type="button"
+              id="btn-model-trigger"
+              class="model-trigger-btn"
+              aria-expanded="false"
+              aria-controls="model-popover"
+              title="Pengaturan model dan penalaran AI"
+            >
+              <svg class="trigger-slider-icon" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <line x1="4" y1="7" x2="20" y2="7"></line>
+                <circle cx="9" cy="7" r="2" fill="currentColor"></circle>
+                <line x1="4" y1="12" x2="20" y2="12"></line>
+                <circle cx="15" cy="12" r="2" fill="currentColor"></circle>
+                <line x1="4" y1="17" x2="20" y2="17"></line>
+                <circle cx="11" cy="17" r="2" fill="currentColor"></circle>
+              </svg>
+              <span id="trigger-tier-label" class="trigger-tier-label">Sedang</span>
+              <svg class="trigger-chevron" width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <polyline points="6 9 12 15 18 9"></polyline>
+              </svg>
+            </button>
+
+            <!-- Send / Stop Button -->
+            <button id="btn-send-stop" class="btn-send" title="Kirim Instruksi">
+              <!-- Send Arrow Icon -->
+              <svg class="icon-send" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round">
+                <line x1="12" y1="19" x2="12" y2="5"></line>
+                <polyline points="5 12 12 5 19 12"></polyline>
+              </svg>
+              <!-- Stop Icon -->
+              <svg class="icon-stop" width="14" height="14" viewBox="0 0 24 24" fill="currentColor">
+                <rect x="4" y="4" width="16" height="16" rx="2"></rect>
+              </svg>
+            </button>
+          </div>
+        </div>
+      </div>
+    </footer>
+
+    <!-- Lightbox Modal for Screenshots -->
+    <div id="image-modal" class="image-modal hidden">
+      <div class="modal-backdrop" id="modal-close-backdrop"></div>
+      <div class="modal-content">
+        <button id="modal-close-btn" class="modal-close-btn">✕</button>
+        <img id="modal-image" src="" alt="CAD Viewport Screenshot Zoom" />
+        <div id="modal-caption" class="modal-caption"></div>
+      </div>
+    </div>
+
+  </div>
+
+  <script src="/app.js"></script>
+</body>
+</html>
