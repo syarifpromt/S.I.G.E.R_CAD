@@ -1,8 +1,11 @@
-﻿<div align="center">
+<div align="center">
   <img src="assets/logo.png" alt="S.I.G.E.R. CAD Logo" width="140" />
   <h1>S.I.G.E.R. CAD</h1>
   <p>
     <strong>AI-Powered SOLIDWORKS Design Assistant &amp; MCP Orchestration Platform</strong>
+  </p>
+  <p>
+    Created by <strong>Syarif Hidayatullah</strong> — Institut Teknologi Sumatera (ITERA)
   </p>
   <p>
     Integrates a multi-provider AI orchestrator, a typed SOLIDWORKS MCP engine, and a native SOLIDWORKS WebView2 Task Pane add-in to automate 3D CAD modeling, assemblies, drawings, exports, and engineering workflows.
@@ -160,6 +163,12 @@ dotnet test .\cad-engine\tests\SolidWorksMcp.UnitTests\SolidWorksMcp.UnitTests.c
 - **Loopback Isolation**: The FastAPI server binds to `127.0.0.1:8765` and rejects cross-origin browser requests outside `localhost:8765` / `127.0.0.1:8765`.
 - **Credential Hygiene**: API keys, local session histories (`ai-orchestrator/data/`), and screenshot caches (`ai-orchestrator/.cache/`) are ignored by `.gitignore`.
 - **Live CAD Precaution**: Always save open SOLIDWORKS documents before running autonomous agent workflows. Refer to [`cad-engine/README.md`](cad-engine/README.md) and [`cad-engine/SECURITY.md`](cad-engine/SECURITY.md) for detailed CAD safety policies.
+
+---
+
+## Creator
+
+- **Syarif Hidayatullah** — Institut Teknologi Sumatera (ITERA)
 
 ---
 
