@@ -31,6 +31,8 @@ from dotenv import load_dotenv
 from fastapi import FastAPI, File, Form, HTTPException, Request, UploadFile
 from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
+from starlette.middleware.trustedhost import TrustedHostMiddleware
+from api_safety import (BodyLimitMiddleware, cache_file, validate_image, MAX_IMAGES, MAX_IMAGE_BYTES)
 from google import genai
 from google.genai import types
 from mcp import ClientSession, StdioServerParameters
@@ -65,13 +67,14 @@ from orchestrator import (
     resolve_available_models_async,
 )
 from storage import UPLOADS_DIR, storage
+from host_session import get_solidworks_session_id
 from completion_feedback import build_completion_feedback
 from assembly_workflow import (ASSEMBLY_MODES, ASSEMBLY_FOLLOWUPS, assembly_followup_choice,
                                assembly_phase_issue, base_assembly_task_title, unique_saved_components)
 
 load_dotenv(dotenv_path=BASE_DIR / ".env")
 
-APP_VERSION = "4.0.5"
+APP_VERSION = "4.0.11"
 
 IMAGE_MIME_BY_SUFFIX = {
     ".png": "image/png",
@@ -319,7 +322,7 @@ def decode_uploaded_image(
     candidate = payload.lstrip()
     mime_type = resolve_image_mime_type(filename, content_type)
     if not candidate.lower().startswith(b"data:image/"):
-        return payload, mime_type
+        return payload, validate_image(payload)
 
     header, separator, encoded_payload = candidate.partition(b",")
     if not separator or b";base64" not in header.lower():
@@ -333,7 +336,7 @@ def decode_uploaded_image(
         raise HTTPException(status_code=400, detail="Payload base64 gambar tidak valid.") from decode_error
     if not image_bytes:
         raise HTTPException(status_code=400, detail="Payload gambar kosong.")
-    return image_bytes, resolve_image_mime_type(filename, declared_mime)
+    return image_bytes, validate_image(image_bytes)
 
 
 LOCAL_SHUTDOWN_HOSTS = {"127.0.0.1", "::1", "::ffff:127.0.0.1", "localhost"}
@@ -505,14 +508,14 @@ def find_ninerouter_command() -> list[str] | None:
 
 
 def sanitize_ninerouter_combos_sync() -> None:
-    """Pastikan combo SIGER_CAD di 9Router tidak mengandung self-reference atau model berbayar ds/ (DeepSeek Buy),
-    serta memastikan combo 'deepseek(buy)' terdaftar dengan base model ds/DeepSeek-V4.1-Flash-1017."""
+    """Opt-in maintenance of SIGER_CAD only; never change shared auto/paid combos."""
     app_data = os.getenv("APPDATA")
     if not app_data:
         return
     db_path = Path(app_data) / "9router" / "db" / "data.sqlite"
     if not db_path.is_file():
         return
+    conn = None
     try:
         conn = sqlite3.connect(str(db_path))
         c = conn.cursor()
@@ -520,7 +523,7 @@ def sanitize_ninerouter_combos_sync() -> None:
 
         # 1. Bersihkan combo auto / SIGER_CAD dari self-reference & model berbayar
         rows = c.execute(
-            "SELECT id, name, models FROM combos WHERE LOWER(name) IN ('auto', 'siger_cad')"
+            "SELECT id, name, models FROM combos WHERE LOWER(name) = 'siger_cad'"
         ).fetchall()
         for cid, name, raw_models in rows:
             models = json.loads(raw_models)
@@ -557,38 +560,18 @@ def sanitize_ninerouter_combos_sync() -> None:
                 conn.commit()
                 print(f"[INFO] Combo {name} di 9Router disanitasi: {len(cleaned)} model non-paid aktif.")
 
-        # 2. Pastikan combo 'deepseek(buy)' terdaftar di 9Router dengan base model ds/DeepSeek-V4.1-Flash-1017
-        ds_models = [
-            "ds/DeepSeek-V4.1-Flash-1017",
-            "ds/deepseek-flash(1)",
-            "ds/deepseek-v4.1-flash",
-            "ds/deepseek-chat",
-        ]
-        ds_buy_row = c.execute("SELECT id, models FROM combos WHERE name = ?", ("deepseek(buy)",)).fetchone()
-        if not ds_buy_row:
-            new_id = str(uuid.uuid4())
-            c.execute(
-                "INSERT INTO combos (id, name, kind, models, createdAt, updatedAt) VALUES (?, ?, ?, ?, ?, ?)",
-                (new_id, "deepseek(buy)", None, json.dumps(ds_models), now_iso, now_iso),
-            )
-            conn.commit()
-            print("[INFO] Combo 'deepseek(buy)' didaftarkan otomatis ke 9Router (base: ds/DeepSeek-V4.1-Flash-1017).")
-        else:
-            current_ds_models = json.loads(ds_buy_row[1]) if ds_buy_row[1] else []
-            if not current_ds_models or current_ds_models[0] != "ds/DeepSeek-V4.1-Flash-1017":
-                merged_ds = ["ds/DeepSeek-V4.1-Flash-1017"] + [m for m in current_ds_models if m != "ds/DeepSeek-V4.1-Flash-1017"]
-                c.execute("UPDATE combos SET models = ?, updatedAt = ? WHERE id = ?", (json.dumps(merged_ds), now_iso, ds_buy_row[0]))
-                conn.commit()
-                print("[INFO] Combo 'deepseek(buy)' di 9Router diperbarui ke base model ds/DeepSeek-V4.1-Flash-1017.")
-
-        conn.close()
     except Exception as e:
         print(f"[WARN] Sanitasi combo 9router dilewati: {e}")
+    finally:
+        if conn is not None:
+            conn.close()
 
 
 async def ensure_ninerouter_running_async(wait_ready_seconds: float = 2.5) -> bool:
     """Pastikan 9Router lokal berjalan saat startup/turn jika auto-start aktif."""
-    sanitize_ninerouter_combos_sync()
+    # Changing a shared provider database requires a separate explicit opt-in.
+    if os.getenv("SIGER_MANAGE_ROUTER_CONFIG", "false").lower() in {"true", "1"}:
+        sanitize_ninerouter_combos_sync()
     nr_cfg = get_ninerouter_config()
     is_local, host, port, dashboard_url = parse_ninerouter_endpoint(nr_cfg["base_url"])
 
@@ -971,24 +954,10 @@ async def close_mcp_connection() -> None:
             pass
 
 
-def ensure_fresh_chat_on_startup() -> None:
-    """Pastikan setiap sesi baru server/SolidWorks langsung membuka chat baru yang kosong."""
-    active_folder = storage.get_active_project_folder()
-    if not active_folder:
-        return
-    proj = storage.get_or_create_project(active_folder)
-    active_chat_id = proj.get("active_chat_id")
-    active_chat = storage.get_chat(active_chat_id) if active_chat_id else None
-    if active_chat and not active_chat.get("messages"):
-        return
-    created = storage.create_chat(active_folder, title="Desain CAD Baru")
-    print(f"[INFO] Sesi baru dimulai: chat baru '{created.get('id')}' siap.")
-
-
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     install_safe_stdio()
-    storage.clear_active_project_folder()
+    synchronize_solidworks_session()
     # 1. Startup: Inisialisasi pool klien Gemini (fail-fast: attempts=1, timeout=30s)
     api_keys = parse_gemini_api_keys()
     if api_keys:
@@ -1028,11 +997,7 @@ async def lifespan(app: FastAPI):
     except Exception as nr_err:
         print(f"[WARN] Startup 9Router attempt failed: {nr_err}")
 
-    # 5. Startup: Siapkan chat baru kosong agar siap dipakai saat SolidWorks dibuka
-    try:
-        ensure_fresh_chat_on_startup()
-    except Exception as chat_err:
-        print(f"[WARN] Startup fresh chat failed: {chat_err}")
+    # Folder/chat reset follows the SOLIDWORKS lifetime above, never a backend restart.
 
     yield
 
@@ -1044,6 +1009,8 @@ async def lifespan(app: FastAPI):
 
 
 app = FastAPI(title="S.I.G.E.R. CAD Orchestrator", lifespan=lifespan)
+app.add_middleware(BodyLimitMiddleware)
+app.add_middleware(TrustedHostMiddleware, allowed_hosts=["127.0.0.1", "localhost", "[::1]"])
 
 # The API can start CAD operations and is intentionally bound to loopback. Reject
 # browser requests initiated by unrelated sites (including simple form posts,
@@ -1134,18 +1101,14 @@ async def get_logo():
 
 @app.get("/cache/screenshots/{filename}")
 async def get_screenshot(filename: str):
-    file_path = SCREENSHOTS_DIR / filename
-    if not file_path.is_file():
-        raise HTTPException(status_code=404, detail="Screenshot tidak ditemukan")
+    file_path = cache_file(SCREENSHOTS_DIR, filename, {".png", ".jpg", ".jpeg", ".webp", ".gif"})
     media_type = mimetypes.guess_type(file_path.name)[0] or "image/png"
     return FileResponse(file_path, media_type=media_type)
 
 
 @app.get("/cache/uploads/{filename}")
 async def get_upload(filename: str):
-    file_path = UPLOADS_DIR / filename
-    if not file_path.is_file():
-        raise HTTPException(status_code=404, detail="Upload file tidak ditemukan")
+    file_path = cache_file(UPLOADS_DIR, filename, {".png", ".jpg", ".jpeg", ".webp"})
     return FileResponse(file_path)
 
 
@@ -1195,6 +1158,8 @@ async def get_app_state():
     return JSONResponse(
         content={
             "app_version": APP_VERSION,
+            "app_id": "siger-cad",
+            "repository_root": str(BASE_DIR.parent.resolve()),
             "mcp_connected": state.is_connected,
             "tool_count": state.tool_count,
             "active_project_folder": active_folder,
@@ -1287,10 +1252,22 @@ def require_folder_change_idle() -> None:
 
 @app.post("/api/session/start")
 async def start_project_session():
-    # A fresh task-pane page must not inherit a previous SOLIDWORKS session's destination.
-    require_folder_change_idle()
-    storage.clear_active_project_folder()
-    return {"active_project_folder": None}
+    reset = synchronize_solidworks_session()
+    return {"active_project_folder": storage.get_active_project_folder(), "new_solidworks_session": reset}
+
+
+def synchronize_solidworks_session() -> bool:
+    current = get_solidworks_session_id()
+    if not current or storage.data.get("solidworks_session_id") == current:
+        return False
+    # Seed legacy installations without clearing their current selection during this upgrade.
+    reset = "solidworks_session_id" in storage.data
+    if reset:
+        require_folder_change_idle()
+        storage.data["active_project_folder"] = None
+    storage.data["solidworks_session_id"] = current
+    storage.save()
+    return reset
 
 
 @app.post("/api/folder/pick")
@@ -1374,14 +1351,14 @@ async def stream_chat(
     assembly_followup: str | None = Form(None),
     images: list[UploadFile] | None = File(None),
 ):
-    active_folder = require_project_folder()
-    if state.folder_picker_open:
-        raise HTTPException(status_code=409, detail="Selesaikan pemilihan folder terlebih dahulu.")
     if state.is_busy:
         raise HTTPException(
             status_code=409,
             detail="Proses desain sebelumnya masih berjalan. Tunggu hingga selesai atau tekan tombol Stop terlebih dahulu.",
         )
+    active_folder = require_project_folder()
+    if state.folder_picker_open:
+        raise HTTPException(status_code=409, detail="Selesaikan pemilihan folder terlebih dahulu.")
     # Kunci state.is_busy sebelum await agar tidak ada race condition jika dua request datang bersamaan
     state.is_busy = True
     state.active_turn_cancel = asyncio.Event()
@@ -1413,7 +1390,8 @@ async def stream_chat(
         continuation = message.casefold().strip(" .!?") in {
             "lanjut", "lanjutkan", "teruskan", "continue", "coba lagi", "retry",
         }
-        reuse_design = bool(assembly_mode or assembly_followup or retry_from_message_id or continuation or message.startswith("[Konfirmasi Desain]")) and not images
+        drawing_question_pending = ((chat.get("component_analysis") or {}).get("drawing_reading") or {}).get("status") == "needs_clarification"
+        reuse_design = bool(assembly_mode or assembly_followup or retry_from_message_id or continuation or drawing_question_pending or message.startswith("[Konfirmasi Desain]")) and not images
         component_analysis = chat.get("component_analysis") if reuse_design else None
         saved_assembly_progress = chat.get("assembly_progress") if reuse_design else None
         effective_assembly_mode = (assembly_mode or chat.get("assembly_mode")) if reuse_design else None
@@ -1426,6 +1404,12 @@ async def stream_chat(
             effective_followup = chat.get("assembly_followup_action")
         if effective_followup:
             effective_assembly_mode = "assembly"
+        if (reuse_design and message.startswith("[Konfirmasi Desain]") and assembly_mode is None
+                and not effective_followup and not retry_from_message_id
+                and ((component_analysis or {}).get("drawing_reading") or {}).get("status") == "verified"):
+            # A new dimension answer/correction changes the source specification;
+            # an assembly-mode confirmation alone still reuses the accepted reading.
+            component_analysis = None
         prior_messages = list(chat.get("messages", []))
         retry_context: str | None = None
         resume_plan_tasks: list[dict[str, str]] = []
@@ -1463,10 +1447,15 @@ async def stream_chat(
         multimodal_parts: list[types.Part] = []
 
         if images:
+            if len(images) > MAX_IMAGES:
+                raise HTTPException(status_code=413, detail="Maksimal 6 gambar per permintaan.")
             for img in images:
                 if not img.filename:
                     continue
-                uploaded_bytes = await img.read()
+                # Base64 data URLs have overhead; bound the raw upload as well as the decoded image.
+                uploaded_bytes = await img.read(MAX_IMAGE_BYTES * 4 // 3 + 1025)
+                if len(uploaded_bytes) > MAX_IMAGE_BYTES * 4 // 3 + 1024:
+                    raise HTTPException(status_code=413, detail="Ukuran gambar maksimal 12 MB.")
                 if not uploaded_bytes:
                     continue
 
@@ -1498,6 +1487,7 @@ async def stream_chat(
                 )
 
         if not reuse_design:
+            chat["thread_receipts"] = []
             chat["component_analysis"] = None
             chat["assembly_progress"] = {"parts": []}
             chat["assembly_mode"] = None
@@ -1526,6 +1516,13 @@ async def stream_chat(
         # 2. Rekonstruksi riwayat percakapan untuk LLM Gemini
         history_contents: list[types.Content] = []
         history_messages = prior_messages[-9:]
+        # Assembly confirmation/retry belongs to the same drawing, even after the
+        # original upload falls outside the short chat window.
+        if reuse_design and not effective_followup:
+            reference_message = next((item for item in reversed(prior_messages)
+                                      if item.get("role") == "user" and item.get("images")), None)
+            if reference_message and reference_message not in history_messages:
+                history_messages.insert(0, reference_message)
         if retry_source_message:
             source_id = retry_source_message.get("id")
             if source_id and not any(item.get("id") == source_id for item in history_messages):
@@ -1594,7 +1591,10 @@ async def stream_chat(
                 openai_model=(model or "").strip() or None,
                 stop_event=state.active_turn_cancel,
                 mcp_tools=state.mcp_tools,
-                has_images=bool(multimodal_parts),
+                has_images=bool(multimodal_parts) or (reuse_design and not effective_followup and any(
+                    part.inline_data and str(part.inline_data.mime_type).startswith("image/")
+                    for content in history_contents if content.role == "user" for part in content.parts or []
+                )),
                 retry_context=retry_context,
                 resume_plan_tasks=resume_plan_tasks,
                 resume_existing_model=resume_existing_model or bool(effective_followup),
@@ -1604,9 +1604,15 @@ async def stream_chat(
                 require_component_analysis=True,
                 assembly_progress=saved_assembly_progress,
                 assembly_followup=effective_followup,
+                thread_receipts=chat.get("thread_receipts", []) if reuse_design else [],
             ):
                 ev_type = ev.get("event")
                 ev_data = ev.get("data", {})
+                if (ev_type == "done" and effective_assembly_mode == "assembly"
+                        and ev_data.get("assembly_saved") is False and ev_data.get("status") == "completed"):
+                    ev_data["status"] = "error"
+                    ev_data["saved_part"] = None
+                    ev_data["text"] = "File assembly belum terverifikasi tersimpan. Pilih Coba lagi untuk melanjutkan penyimpanan."
                 if (ev_type == "done" and ev_data.get("status") == "completed"
                         and effective_assembly_mode == "assembly" and effective_followup is None):
                     chat["assembly_completed"] = True
@@ -1622,9 +1628,13 @@ async def stream_chat(
                     storage.save()
                 if ev_type == "component_analysis":
                     chat["component_analysis"] = ev_data
-                    chat["assembly_progress"] = {"parts": []}
-                    chat["assembly_mode"] = None
+                    if not reuse_design:
+                        chat["assembly_progress"] = {"parts": []}
+                        chat["assembly_mode"] = None
                     chat["assembly_choice_pending"] = False
+                    storage.save()
+                elif ev_type == "thread_verification":
+                    chat["thread_receipts"] = ev_data.get("receipts", [])
                     storage.save()
                 elif ev_type == "assembly_progress":
                     chat["assembly_progress"] = ev_data
@@ -1640,6 +1650,9 @@ async def stream_chat(
                     "plan_update",
                     "clarification",
                     "component_analysis",
+                    "blueprint_analysis",
+                    "visual_review",
+                    "thread_verification",
                     "assembly_progress",
                     "tool_start",
                     "tool_end",
@@ -1671,7 +1684,7 @@ async def stream_chat(
 
                 if ev_type == "done":
                     final_text = ev_data.get("text") or accumulated_assistant_text or "Sesi CAD berakhir tanpa ringkasan dari AI."
-                    saved_part_info = ev_data.get("saved_part") or saved_part_info
+                    saved_part_info = None if (ev_data.get("assembly_saved") is False or ev_data.get("save_verified") is False) else (ev_data.get("saved_part") or saved_part_info)
                     if saved_part_info:
                         badge = f"✓ Tersimpan: {saved_part_info.get('filename', '')}"
                         if badge not in final_text:

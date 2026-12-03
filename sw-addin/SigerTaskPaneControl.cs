@@ -144,7 +144,7 @@ namespace SigerCadAddin
                 statusLabel.Text = "Menunggu S.I.G.E.R. CAD Engine...";
                 if (!await BackendProcessManager.WaitUntilReadyAsync(TimeSpan.FromSeconds(90)))
                 {
-                    throw new InvalidOperationException("Backend belum merespons /api/state.");
+                    throw new InvalidOperationException(BackendProcessManager.LastStartupError ?? "Backend belum merespons /api/state.");
                 }
 
                 if (initializationId != _initializationId)

@@ -19,6 +19,7 @@ tmp_*.py
 
 # Python Virtual Environments & cache
 .venv/
+node_modules/
 __pycache__/
 *.py[cod]
 

@@ -50,10 +50,18 @@ class FakeSession:
         self.image_bytes = image_bytes or b""
         self.doc_list_payload = doc_list_payload
         self.calls: list[tuple[str, dict]] = []
+        self.document = {"handle": "D_TEST", "title": "Part1", "type": "part", "active": True, "target": True, "access": "owned"}
+        self.has_geometry = False
 
     async def call_tool(self, name: str, arguments: dict | None = None):
         arguments = arguments or {}
         self.calls.append((name, arguments))
+        if name == "doc_new":
+            self.document.update(title=arguments.get("name", "Part1"), type=arguments.get("type", "part"))
+            self.document.pop("path", None)
+            self.has_geometry = False
+        if name.startswith(("feature_", "body_", "asm_insert")) and name != self.fail_on:
+            self.has_geometry = True
         if name == "doc_list" and self.doc_list_payload is not None:
             return SimpleNamespace(
                 is_error=False,
@@ -70,9 +78,23 @@ class FakeSession:
                     )
                 ],
             )
+        data = None
+        if name in {"doc_new", "doc_open", "doc_activate"}: data = {"document": dict(self.document), "doc": self.document["title"]}
+        elif name == "doc_list": data = {"active": self.document["title"], "target": self.document["title"], "documents": [dict(self.document)]}
+        elif name == "doc_rebuild": data = {"doc": self.document["title"], "errors": []}
+        elif name == "model_info": data = {"doc": self.document["title"], "bodies": [{"type": "solid"}] if self.has_geometry else [], "box": {"size": [10, 10, 10]}}
+        elif name == "feature_list": data = {"doc": self.document["title"], "features": [{"name": "Boss1", "type": "Boss", "error": 0}] if self.has_geometry else []}
+        elif name == "doc_save" and name != self.fail_on:
+            destination = arguments.get("path") or self.document.get("path")
+            if destination and Path(destination).is_absolute() and Path(destination).is_relative_to(Path(tempfile.gettempdir())):
+                target = Path(destination)
+                target.parent.mkdir(parents=True, exist_ok=True)
+                target.write_bytes(b"MOCK_NATIVE_MODEL")
+                self.document.update(path=str(target), dirty=False)
+                data = {"document": dict(self.document), "savedTo": str(target), "fileSizeBytes": target.stat().st_size}
         return SimpleNamespace(
             is_error=name == self.fail_on,
-            content=[SimpleNamespace(text="failed" if name == self.fail_on else "ok", type="text")],
+            content=[SimpleNamespace(text="failed" if name == self.fail_on else (json.dumps(data) if data else "ok"), type="text")],
         )
 
 
@@ -84,7 +106,7 @@ class FakeClient:
 
     async def generate_content(self, model: str, contents, config):
         self.calls.append((model, config, contents))
-        response = next(self.responses)
+        response = next(self.responses, SimpleNamespace(candidates=[], function_calls=[], text=""))
         if isinstance(response, Exception):
             raise response
         return response
@@ -784,13 +806,11 @@ class OrchestratorOptimizationSmokeTests(unittest.IsolatedAsyncioTestCase):
                     function_call("feature_extrude", {"depthMm": 8}),
                 ),
                 response_with_calls(
-                    function_call(
-                        "update_task_plan",
-                        {"tasks": [{"id": "geometry", "title": "Geometri", "status": "done"}, {"id": "verify", "title": "Verifikasi", "status": "done"}]},
-                    ),
                     function_call("doc_rebuild", {}),
+                    function_call("feature_list", {}),
                     function_call("model_info", {}),
                     function_call("view_screenshot", {"view": "iso", "zoomToFit": True}),
+                    function_call("update_task_plan", {"tasks": [{"id": "geometry", "title": "Geometri", "status": "done"}, {"id": "verify", "title": "Verifikasi", "status": "done"}]}),
                 ),
                 SimpleNamespace(candidates=[], function_calls=[], text="Bracket selesai."),
             ]
@@ -823,7 +843,8 @@ class OrchestratorOptimizationSmokeTests(unittest.IsolatedAsyncioTestCase):
                 return await super().call_tool(name, arguments)
 
         session = BlueprintSession()
-        with tempfile.TemporaryDirectory() as project_folder:
+        critique = SimpleNamespace(choices=[SimpleNamespace(message=SimpleNamespace(content='{"match": true, "critical_issues": [], "fix_instruction": ""}'))])
+        with tempfile.TemporaryDirectory() as project_folder, patch.object(orchestrator, "generate_openai_completion", return_value=(critique, "offline-critic", 0)):
             events = [
                 event
                 async for event in orchestrator.execute_cad_turn(
@@ -970,10 +991,10 @@ class OrchestratorOptimizationSmokeTests(unittest.IsolatedAsyncioTestCase):
 
         self.assertTrue(any(name == "doc_new" for name, _ in session.calls))
 
-    async def test_assembly_autosave_uses_sldasm_extension(self):
+    async def test_autosave_refuses_unrelated_assembly_document(self):
         client = FakeClient(
             [
-                response_with_calls(function_call("doc_new", {"name": "Frame"})),
+                response_with_calls(function_call("doc_new", {"name": "Frame"}), function_call("feature_extrude", {"depthMm": 10})),
                 SimpleNamespace(candidates=[], function_calls=[], text="Assembly selesai."),
             ]
         )
@@ -1002,8 +1023,8 @@ class OrchestratorOptimizationSmokeTests(unittest.IsolatedAsyncioTestCase):
                 )
             ]
 
-        save_call = next(arguments for name, arguments in session.calls if name == "doc_save")
-        self.assertTrue(save_call["path"].endswith(".SLDASM"))
+        self.assertFalse(any(name == "doc_save" for name, _ in session.calls))
+        self.assertEqual(_[-1]["data"]["status"], "error")
 
     async def test_screenshot_bytes_are_sent_back_to_gemini(self):
         screenshot_bytes = b"\x89PNG\r\n\x1a\nsolidworks-result"
@@ -1377,7 +1398,7 @@ class OrchestratorOptimizationSmokeTests(unittest.IsolatedAsyncioTestCase):
         ):
             async with httpx.AsyncClient(
                 transport=httpx.ASGITransport(app=server.app),
-                base_url="http://test",
+                base_url="http://127.0.0.1:8765",
             ) as client:
                 quota_resp = await client.get("/api/quota")
                 state_resp = await client.get("/api/state")
@@ -1468,7 +1489,7 @@ class OrchestratorOptimizationSmokeTests(unittest.IsolatedAsyncioTestCase):
             # Non-localhost client must be rejected with 403
             async with httpx.AsyncClient(
                 transport=httpx.ASGITransport(app=server.app, client=("192.168.1.50", 43210)),
-                base_url="http://test",
+                base_url="http://127.0.0.1:8765",
             ) as remote_client:
                 denied = await remote_client.post("/api/shutdown")
             self.assertEqual(denied.status_code, 403)
@@ -1477,7 +1498,7 @@ class OrchestratorOptimizationSmokeTests(unittest.IsolatedAsyncioTestCase):
             # Localhost with x-forwarded-for must also be rejected with 403
             async with httpx.AsyncClient(
                 transport=httpx.ASGITransport(app=server.app, client=("127.0.0.1", 43210)),
-                base_url="http://test",
+                base_url="http://127.0.0.1:8765",
             ) as proxied_client:
                 proxied = await proxied_client.post(
                     "/api/shutdown",
@@ -1489,7 +1510,7 @@ class OrchestratorOptimizationSmokeTests(unittest.IsolatedAsyncioTestCase):
             # Direct localhost (127.0.0.1) succeeds and stops MCP + uvicorn cleanly
             async with httpx.AsyncClient(
                 transport=httpx.ASGITransport(app=server.app, client=("127.0.0.1", 43210)),
-                base_url="http://test",
+                base_url="http://127.0.0.1:8765",
             ) as local_client:
                 resp = await local_client.post("/api/shutdown")
                 self.assertEqual(resp.status_code, 200)
@@ -1768,6 +1789,10 @@ class OrchestratorOptimizationSmokeTests(unittest.IsolatedAsyncioTestCase):
                 response_with_calls(
                     function_call("sketch_start", {"plane": "Top"}),
                     function_call("feature_extrude", {"depthMm": 6.0}),
+                    function_call("doc_rebuild", {}),
+                    function_call("feature_list", {}),
+                    function_call("model_info", {}),
+                    function_call("view_screenshot", {}),
                     function_call("update_task_plan", {"tasks": finished_tasks}),
                 ),
                 SimpleNamespace(candidates=[], function_calls=[], text="Kunci pas 12 selesai dibuat."),
@@ -2117,15 +2142,15 @@ class OrchestratorOptimizationSmokeTests(unittest.IsolatedAsyncioTestCase):
     def test_deepseek_image_turn_gets_larger_iteration_budget(self):
         self.assertEqual(
             orchestrator._cad_turn_iteration_limits("deepseek", has_image_context=True),
-            (20, 20),
+            (100, 100),
         )
         self.assertEqual(
             orchestrator._cad_turn_iteration_limits("deepseek", has_image_context=False),
-            (12, 12),
+            (100, 100),
         )
         self.assertEqual(
             orchestrator._cad_turn_iteration_limits("ninerouter", has_image_context=False),
-            (20, 20),
+            (100, 100),
         )
 
     async def test_api_state_never_leaks_deepseek_api_key(self):
@@ -2144,7 +2169,7 @@ class OrchestratorOptimizationSmokeTests(unittest.IsolatedAsyncioTestCase):
         ):
             async with httpx.AsyncClient(
                 transport=httpx.ASGITransport(app=server.app),
-                base_url="http://test",
+                base_url="http://127.0.0.1:8765",
             ) as client:
                 state_resp = await client.get("/api/state")
 
@@ -2205,7 +2230,7 @@ class OrchestratorOptimizationSmokeTests(unittest.IsolatedAsyncioTestCase):
                 return None
 
         with (
-            patch.dict(os.environ, {"DEEPSEEK_API_KEY": "sk-zro-retry-test-key-0001"}),
+            patch.dict(os.environ, {"DEEPSEEK_API_KEY": "sk-zro-retry-test-key-0001", "DEEPSEEK_MODEL": "DeepSeek-V4.1-Flash-1017"}),
             patch.object(orchestrator, "AsyncOpenAI", RetryFakeAsyncOpenAI),
             patch.object(orchestrator, "APIStatusError", Concurrency429Error),
             patch.object(orchestrator.asyncio, "sleep", side_effect=fake_sleep),
@@ -2450,7 +2475,7 @@ class OrchestratorOptimizationSmokeTests(unittest.IsolatedAsyncioTestCase):
         ):
             async with httpx.AsyncClient(
                 transport=httpx.ASGITransport(app=server.app),
-                base_url="http://test",
+                base_url="http://127.0.0.1:8765",
             ) as client:
                 state_resp = await client.get("/api/state")
 
@@ -2978,7 +3003,7 @@ class TestNineRouterProvider(unittest.IsolatedAsyncioTestCase):
             ):
                 async with httpx.AsyncClient(
                     transport=httpx.ASGITransport(app=server.app),
-                    base_url="http://test",
+                    base_url="http://127.0.0.1:8765",
                 ) as client:
                     state_resp = await client.get("/api/state")
                     models_resp = await client.get("/api/ninerouter/models")
@@ -3040,7 +3065,7 @@ class TestNineRouterProvider(unittest.IsolatedAsyncioTestCase):
                             }),
                         ),
                     )
-                    msg = SimpleNamespace(content="", tool_calls=[tc2, tc3])
+                    msg = SimpleNamespace(content="", tool_calls=[tc2, SimpleNamespace(id="call_rebuild", function=SimpleNamespace(name="doc_rebuild", arguments="{}")), tc3])
                 else:
                     msg = SimpleNamespace(content="Semua tahap workflow selesai.", tool_calls=[])
                 return SimpleNamespace(choices=[SimpleNamespace(message=msg)])
@@ -3249,7 +3274,7 @@ class TestNineRouterProvider(unittest.IsolatedAsyncioTestCase):
         try:
             async with httpx.AsyncClient(
                 transport=httpx.ASGITransport(app=server.app),
-                base_url="http://test",
+                base_url="http://127.0.0.1:8765",
             ) as client:
                 resp = await client.post(
                     "/api/chat/stream",
@@ -3271,6 +3296,7 @@ class TestNineRouterProvider(unittest.IsolatedAsyncioTestCase):
                 response_with_calls(
                     function_call("doc_new", {"name": "Galon"}),
                     function_call("feature_extrude", {"depthMm": 50.0}),
+                    function_call("doc_rebuild", {}),
                     function_call("update_task_plan", {"tasks": tasks}),
                 ),
                 SimpleNamespace(candidates=[], function_calls=[], text="Model selesai."),
@@ -3394,6 +3420,7 @@ class TestNineRouterProvider(unittest.IsolatedAsyncioTestCase):
                 response_with_calls(
                     function_call("doc_new", {"name": "GalonLimit"}),
                     function_call("feature_extrude", {"depthMm": 100.0}),
+                    function_call("doc_rebuild", {}),
                     function_call("update_task_plan", {"tasks": tasks}),
                 ),
                 response_with_calls(function_call("sketch_start", {"plane": "Top"})),
@@ -3474,6 +3501,7 @@ class TestNineRouterProvider(unittest.IsolatedAsyncioTestCase):
                 response_with_calls(
                     function_call("doc_new", {"name": "PartialPart"}),
                     function_call("feature_extrude", {"depthMm": 20.0}),
+                    function_call("doc_rebuild", {}),
                     function_call("update_task_plan", {"tasks": tasks}),
                 ),
                 SimpleNamespace(candidates=[], function_calls=[], text="Tahap awal selesai."),
@@ -4062,7 +4090,7 @@ class TestNineRouterProvider(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(all(v == {"view": "iso", "zoomToFit": True} for v in view_sets))
         self.assertTrue(any(ev.get("event") == "done" for ev in events))
 
-    async def _run_visual_shape_critic_scenario(self, critic_results):
+    async def _run_visual_shape_critic_scenario(self, critic_results, *, reference_in_prior_turn=False):
         screenshot_bytes = b"\x89PNG\r\n\x1a\nvisual-critic"
 
         class VisualCriticSession:
@@ -4186,10 +4214,11 @@ class TestNineRouterProvider(unittest.IsolatedAsyncioTestCase):
                                     ),
                                 ],
                             )
-                        ],
+                        ] + ([orchestrator.types.Content(role="user", parts=[orchestrator.types.Part.from_text(text="Buat sebagai assembly.")])] if reference_in_prior_turn else []),
                         provider="gemini",
                         mcp_tools=mcp_tools,
                         max_iterations=8,
+                        has_images=True if reference_in_prior_turn else None,
                     )
                 ]
         return events, session.calls, client.calls, critic_calls
@@ -4217,7 +4246,7 @@ class TestNineRouterProvider(unittest.IsolatedAsyncioTestCase):
     async def test_visual_shape_critic_stops_after_two_revisions(self):
         mismatch = '{"match": false, "critical_issues": ["Tab terlalu pendek"], "fix_instruction": "Extend the tab by both end radii."}'
         events, calls, _, bridge = await self._run_visual_shape_critic_scenario([mismatch, mismatch, mismatch])
-        self.assertEqual(bridge.await_count, 3)
+        self.assertEqual(len(bridge), 3)
         self.assertEqual(sum(name == "feature_extrude" for name, _ in calls), 3)
         revision_statuses = [
             event for event in events
@@ -4226,8 +4255,88 @@ class TestNineRouterProvider(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(len(revision_statuses), 2)
         self.assertTrue(any("Batas dua revisi visual tercapai" in str(event.get("data", {}).get("text", "")) for event in events))
         done = next(event["data"] for event in events if event["event"] == "done")
-        self.assertEqual(done["status"], "completed")
+        self.assertEqual(done["status"], "error")
         self.assertFalse(done["hit_iteration_limit"])
+
+    async def test_visual_critic_uses_prior_drawing_after_text_only_confirmation(self):
+        events, _, _, critic_calls = await self._run_visual_shape_critic_scenario(
+            ['{"match": true, "critical_issues": [], "fix_instruction": ""}'], reference_in_prior_turn=True)
+        self.assertEqual(len(critic_calls), 1)
+        self.assertTrue(orchestrator._openai_messages_have_images(critic_calls[0]))
+        self.assertEqual(next(e["data"]["status"] for e in events if e["event"] == "done"), "completed")
+
+    async def test_declared_thread_requires_native_execution_not_a_named_cylinder(self):
+        for make_thread in (False, True):
+            with self.subTest(make_thread=make_thread):
+                analysis = {"part_name": "Pin", "units": "mm", "views_detected": ["front"],
+                            "overall_dimensions_mm": {"length": 10, "width": 10, "height": 10},
+                            "origin_strategy": "Axis at origin", "assumptions": [],
+                            "feature_sequence": [{"step": 1, "feature": "Ulir pin", "key_dimensions": {},
+                                                  "thread": {"size": "M6x1", "depthMm": 10}}]}
+                calls = [function_call("register_blueprint_analysis", analysis),
+                         function_call("doc_new", {"name": "Pin"}),
+                         function_call("feature_extrude", {"name": "Threaded_End_M6", "depthMm": 10})]
+                if make_thread:
+                    calls.append(function_call("feature_thread", {"size": "M6x1", "depthMm": 10, "edge": {"id": "E1"}}))
+                calls += [function_call("doc_rebuild", {}), function_call("model_info", {}),
+                          function_call("view_screenshot", {})]
+                client = FakeClient([response_with_calls(*calls), SimpleNamespace(candidates=[], function_calls=[], text="Selesai.")])
+                events = [event async for event in orchestrator.execute_cad_turn(
+                    client=client, session=FakeSession(), gemini_tools=[],
+                    history=[orchestrator.types.Content(role="user", parts=[orchestrator.types.Part.from_text(text="Buat pin berulir")])],
+                    has_images=False, max_iterations=6)]
+                done = next(event["data"] for event in events if event["event"] == "done")
+                self.assertEqual(done["status"], "completed" if make_thread else "error")
+                if not make_thread:
+                    self.assertIn("Ulir belum dibuat", done["text"])
+
+    async def test_batch_resolves_last_sketch_from_native_result(self):
+        class RenumberedSketchSession(FakeSession):
+            async def call_tool(self, name, arguments=None):
+                result = await super().call_tool(name, arguments)
+                if name in {"sketch_start", "sketch_finish"}:
+                    result.content = [SimpleNamespace(type="text", text=json.dumps({"sketch": "Sketch42"}))]
+                return result
+        session = RenumberedSketchSession()
+        client = FakeClient([response_with_calls(function_call("cad_batch_execute", {"steps": [
+            {"tool": "doc_new", "args": {"name": "Pin"}},
+            {"tool": "sketch_start", "args": {"on": {"name": "front"}}},
+            {"tool": "sketch_finish", "args": {}},
+            {"tool": "feature_extrude", "args": {"depthMm": 10, "sketch": "$last_sketch"}},
+        ]})), SimpleNamespace(candidates=[], function_calls=[], text="Selesai.")])
+        _ = [event async for event in orchestrator.execute_cad_turn(
+            client=client, session=session, gemini_tools=[],
+            history=[orchestrator.types.Content(role="user", parts=[orchestrator.types.Part.from_text(text="Buat pin")])],
+            max_iterations=4)]
+        extrusion = next(args for name, args in session.calls if name == "feature_extrude")
+        self.assertEqual(extrusion["sketch"], "Sketch42")
+
+    async def test_assembly_part_save_is_blocked_when_component_dimensions_mismatch(self):
+        for expected_size in (10, 85):
+            with self.subTest(expected_size=expected_size), tempfile.TemporaryDirectory() as folder:
+                analysis = {"part_name": "Assembly", "units": "mm", "views_detected": ["front", "section"],
+                            "overall_dimensions_mm": {"length": 120, "width": 250, "height": 85},
+                            "origin_strategy": "Axis at origin", "assumptions": [],
+                            "feature_sequence": [{"step": 1, "feature": "Pin", "key_dimensions": {}}],
+                            "component_dimensions_mm": [
+                                {"component": "Pin", "length": 10, "width": 10, "height": expected_size},
+                                {"component": "Base", "length": 10, "width": 10, "height": 10}]}
+                client = FakeClient([response_with_calls(
+                    function_call("register_blueprint_analysis", analysis), function_call("doc_new", {"name": "Pin"}),
+                    function_call("feature_extrude", {"depthMm": 10}), function_call("doc_rebuild", {}),
+                    function_call("model_info", {}),
+                    function_call("doc_save", {"mode": "as", "path": str(Path(folder) / "Pin.SLDPRT")})),
+                    SimpleNamespace(candidates=[], function_calls=[], text="Selesai.")])
+                session = FakeSession()
+                dimension_events = [event async for event in orchestrator.execute_cad_turn(
+                    client=client, session=session, gemini_tools=[], project_folder=folder,
+                    history=[orchestrator.types.Content(role="user", parts=[orchestrator.types.Part.from_text(text="Buat assembly")])],
+                    assembly_mode="assembly", component_analysis={"components": [{"name": "Pin", "quantity": 1}, {"name": "Base", "quantity": 1}]},
+                    max_iterations=5)]
+                self.assertEqual(any(name == "doc_save" for name, _ in session.calls), expected_size == 10)
+                if expected_size == 10:
+                    done = next(e["data"] for e in dimension_events if e["event"] == "done")
+                    self.assertNotIn("Dimensi part pin belum", done["text"])
 
     async def test_ask_user_clarification_emits_event_and_ends_cleanly(self):
         class FakeSession:
@@ -5027,8 +5136,8 @@ class TestNineRouterProvider(unittest.IsolatedAsyncioTestCase):
         self.assertIn("gemini/gemini-3.8-flash", filtered)
         self.assertIn("tokenharbor/deepseek-v4.1-flash:free", filtered)
 
-    def test_sanitize_ninerouter_combos_sync_registers_deepseek_buy(self):
-        """Test sanitize_ninerouter_combos_sync mendaftarkan combo deepseek(buy) dan membersihkan SIGER_CAD."""
+    def test_sanitize_ninerouter_combos_only_maintains_siger_owned_combo(self):
+        """Explicit maintenance cleans SIGER_CAD without creating shared paid combos."""
         import server as srv
         import sqlite3
         with tempfile.TemporaryDirectory() as tmp_dir:
@@ -5062,13 +5171,10 @@ class TestNineRouterProvider(unittest.IsolatedAsyncioTestCase):
             self.assertNotIn("ds/deepseek-flash(1)", siger_models)
             self.assertIn("gemini/gemini-3.8-flash", siger_models)
 
-            # Cek combo deepseek(buy) terdaftar dengan base ds/DeepSeek-V4.1-Flash-1017
+            # Other provider combos must not be created implicitly.
             buy_row = c.execute("SELECT models FROM combos WHERE name = ?", ("deepseek(buy)",)).fetchone()
-            self.assertIsNotNone(buy_row)
-            buy_models = json.loads(buy_row[0])
-            self.assertIn("ds/DeepSeek-V4.1-Flash-1017", buy_models)
-            self.assertEqual(buy_models[0], "ds/DeepSeek-V4.1-Flash-1017")
             conn.close()
+            self.assertIsNone(buy_row)
 
 
 class SelectiveClarificationAndExactImageTests(unittest.IsolatedAsyncioTestCase):

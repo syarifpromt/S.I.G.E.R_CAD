@@ -1,0 +1,37 @@
+name: SIGER CAD offline checks
+on: [push, pull_request]
+permissions:
+  contents: read
+jobs:
+  offline:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.13'
+      - uses: actions/setup-dotnet@v4
+        with:
+          global-json-file: global.json
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Install validated Python dependencies
+        run: python -m pip install -r ai-orchestrator/requirements-lock.txt
+      - name: Check Python dependency consistency
+        run: python -m pip check
+      - name: Python regression suite (no live CAD/provider calls)
+        working-directory: ai-orchestrator
+        env:
+          PYTHONUTF8: '1'
+          PYTHON_DOTENV_DISABLED: '1'
+          SIGER_MANAGE_ROUTER_CONFIG: 'false'
+        run: python -m unittest discover -v
+      - name: Install DOM test dependencies
+        working-directory: ai-orchestrator
+        run: npm ci
+      - name: UI regression suite
+        working-directory: ai-orchestrator
+        run: npm test
+      - name: C# offline tests
+        run: dotnet test --project cad-engine/tests/SolidWorksMcp.UnitTests/SolidWorksMcp.UnitTests.csproj

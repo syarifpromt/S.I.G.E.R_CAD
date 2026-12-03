@@ -9,11 +9,17 @@
     <LangVersion>latest</LangVersion>
     <Nullable>enable</Nullable>
     <WebView2PackageVersion>1.0.4370.26</WebView2PackageVersion>
-    <SolidWorksApiDir Condition="'$(SolidWorksApiDir)' == ''">D:\Program Files\SOLIDWORKS\SOLIDWORKS Corp\SOLIDWORKS\api\redist</SolidWorksApiDir>
+    <SolidWorksDir Condition="'$(SolidWorksDir)' == '' and '$(SOLIDWORKS_DIR)' != ''">$(SOLIDWORKS_DIR)</SolidWorksDir>
+    <SolidWorksDir Condition="'$(SolidWorksDir)' == ''">$([MSBuild]::GetRegistryValueFromView('HKEY_LOCAL_MACHINE\SOFTWARE\SolidWorks\SOLIDWORKS 2026\Setup', 'SolidWorks Folder', null, RegistryView.Registry64))</SolidWorksDir>
+    <SolidWorksDir Condition="'$(SolidWorksDir)' == ''">$([MSBuild]::GetRegistryValueFromView('HKEY_LOCAL_MACHINE\SOFTWARE\SolidWorks\SOLIDWORKS 2025\Setup', 'SolidWorks Folder', null, RegistryView.Registry64))</SolidWorksDir>
+    <SolidWorksDir Condition="'$(SolidWorksDir)' == ''">$([MSBuild]::GetRegistryValueFromView('HKEY_LOCAL_MACHINE\SOFTWARE\SolidWorks\SOLIDWORKS 2024\Setup', 'SolidWorks Folder', null, RegistryView.Registry64))</SolidWorksDir>
+    <SolidWorksDir Condition="'$(SolidWorksDir)' == ''">C:\Program Files\SOLIDWORKS Corp\SOLIDWORKS\</SolidWorksDir>
+    <SolidWorksApiDir Condition="'$(SolidWorksApiDir)' == ''">$(SolidWorksDir)\api\redist</SolidWorksApiDir>
   </PropertyGroup>
 
   <ItemGroup>
     <Reference Include="System.Net.Http" />
+    <Reference Include="System.Web.Extensions" />
     <Reference Include="SolidWorks.Interop.sldworks">
       <HintPath>$(SolidWorksApiDir)\SolidWorks.Interop.sldworks.dll</HintPath>
       <Private>false</Private>

@@ -36,6 +36,12 @@ from mcp import ClientSession, StdioServerParameters
 
 from assembly_verification import (FINAL_ASSEMBLY_CHECKS, FRESH_ASSEMBLY_CHECKS, assembly_check_issue)
 from assembly_motion import render_motion
+from assembly_autosave import select_assembly_document, same_path, verify_assembly_save
+from document_saving import select_document, unique_destination, verify_document_save
+from drawing_checks import DrawingThreadChecks, DrawingDimensionChecks
+from technical_drawing import (READING_VERSION, READING_PROMPT, REVIEW_SPEC, REVIEW_PROMPT,
+                               analysis_spec, source_fingerprint, validate_reading, verified_blueprint,
+                               reading_questions, compact_reference_messages, document_key)
 from assembly_workflow import (ASSEMBLY_MODES, ASSEMBLY_PROTOCOL, assembly_choice,
                                needs_assembly_consent,
                                COMPONENT_ANALYSIS_SPEC, COMPONENT_ANALYSIS_PROMPT,
@@ -279,25 +285,6 @@ MODEL_COOLDOWN_UNTIL: dict[str, float] = {}
 EXCLUDED_TOOL_PREFIXES = ()
 
 # Tool yang hanya membaca / tidak memodifikasi geometri part
-READ_ONLY_TOOL_NAMES = {
-    "view_screenshot",
-    "view_set",
-    "doc_list",
-    "body_list",
-    "face_list",
-    "edge_list",
-    "feature_list",
-    "measure_distance",
-    "measure_angle",
-    "model_info",
-    "part_mass_properties",
-    "sw_status",
-    "sw_help",
-    "dialog_list",
-    "asm_component_list",
-    "asm_mate_list",
-    "asm_interference",
-}
 
 API_KEY_REDACTION_PATTERN = re.compile(
     r"(?:AIza[0-9A-Za-z_-]{16,}|(?:sk|zro)-[A-Za-z0-9_-]{12,})"
@@ -1566,6 +1553,13 @@ READ_ONLY_TOOL_NAMES = {
     "asm_interference",
 }
 
+READ_ONLY_TOOL_NAMES.update({
+    "config_list", "doc_dependencies", "drw_info", "equation_list", "model_check",
+    "model_compare", "model_review", "model_section", "prop_list", "sim_list", "sketch_info", "vertex_list",
+})
+FILE_ONLY_TOOL_NAMES = {"model_export", "model_export_all", "doc_pack", "sheetmetal_export_flat", "material_add",
+                        "doc_open", "doc_activate", "doc_close", "sw_connect", "dialog_respond"}
+
 _NON_GEOMETRY_TOOL_NAMES = READ_ONLY_TOOL_NAMES | {
     "doc_new",
     "doc_open",
@@ -1749,6 +1743,13 @@ _BUILTIN_ORCHESTRATOR_TOOL_SPECS: tuple[dict[str, Any], ...] = (
                     "required": ["length", "width", "height"],
                 },
                 "origin_strategy": {"type": "string"},
+                "component_dimensions_mm": {
+                    "type": "array", "description": "For drawing assemblies, declare the envelope of EVERY unique part, using its planned exact document name. Derive from all views/sections, not from the assembly envelope.",
+                    "items": {"type": "object", "properties": {
+                        "component": {"type": "string"}, "length": {"type": "number"},
+                        "width": {"type": "number"}, "height": {"type": "number"}},
+                        "required": ["component", "length", "width", "height"]},
+                },
                 "feature_sequence": {
                     "type": "array",
                     "items": {
@@ -1756,6 +1757,14 @@ _BUILTIN_ORCHESTRATOR_TOOL_SPECS: tuple[dict[str, Any], ...] = (
                         "properties": {
                             "step": {"type": "integer"},
                             "feature": {"type": "string"},
+                            "component": {"type": "string", "description": "Exact part document name for this feature, required for assembly threads."},
+                            "thread": {
+                                "type": "object",
+                                "properties": {"size": {"type": "string", "description": "Exact metric diameter and pitch, e.g. M30x2."},
+                                               "modelled": {"type": "boolean", "description": "Default true; false only for explicitly requested cosmetic annotation."},
+                                               "depthMm": {"type": "number"}},
+                                "required": ["size", "depthMm"],
+                            },
                             "key_dimensions": {
                                 "type": "object",
                                 "additionalProperties": True,
@@ -3320,6 +3329,7 @@ Evaluasi kesamaan bentuk secara KETAT agar model benar-benar menyerupai gambar r
 1. Periksa proporsi siluet keseluruhan (rasio tinggi:lebar, kontur bahu, lekukan pinggang/label, dan profil alas/kaki seperti kaki petaloid/lobus jika ada di foto).
 2. Periksa jumlah dan bentuk fitur besar maupun fitur detail yang terlihat jelas: jumlah gelombang/rib horizontal, ring leher, tutup, pegangan/handle beserta lekukan jari, boss, slot, lubang, gusset/rib, dan arah extrude.
 3. Jika foto referensi menampilkan beberapa bagian dengan warna berbeda (mis. bodi wadah bening/biru muda, tutup biru, handle merah), periksa apakah komponen-komponen tersebut sudah ada sebagai body terpisah dan diberi warna yang sesuai.
+4. Untuk gambar teknik, cocokkan tampak dan potongan: lubang bundar harus tetap terbuka penuh (keyway menambah takik, bukan menutup bore), tebal hub dan web bertingkat, bahu/panjang pin, posisi washer/mur, serta ulir dengan pitch tertera. Jangan meluluskan lubang yang tertutup sebagian atau part yang seluruh ketebalannya disederhanakan menjadi satu pelat. Screenshot bukan bukti metrologi; jangan mengklaim angka terukur dari perspektif. Jika fitur kritis tidak terlihat/belum cukup bukti, nyatakan pemeriksaan yang dibutuhkan.
 Jangan menyimpulkan cocok tanpa bukti visual, dan jangan menyimpulkan cocok jika model masih tampak polos/generik atau ada komponen utama di foto yang hilang.
 Kembalikan JSON saja dengan format: {"match": true|false, "critical_issues": ["..."], "fix_instruction": "..."}. Jika bukti tidak cukup atau ada perbedaan bentuk nyata, gunakan match=false dan jelaskan perbaikan spesifik pada critical_issues dan fix_instruction.
 """
@@ -4324,14 +4334,34 @@ def _classify_fatal_mcp_connection_error(error_text: str) -> str | None:
 
 async def analyze_design_components(
     *, client, history, provider="gemini", tier="medium", openai_model=None, stop_event=None,
+    project_folder=None, existing_parts=None, _spec=None, _prompt=None,
 ) -> AsyncGenerator[dict[str, Any], None]:
     """Mandatory text/image preflight. No CAD session or CAD tools are accessible here."""
-    yield {"event": "status", "data": {"text": "Menganalisis teks/gambar dan menghitung komponen...", "phase": "component_analysis"}}
     events: asyncio.Queue = asyncio.Queue()
     async def emit(kind, data):
+        if kind == "status" and any(phrase in data.get("text", "") for phrase in ("merencanakan geometri", "menyusun perintah CAD")):
+            data = {**data, "text": phase_text, "phase": phase}
         await events.put({"event": kind, "data": data})
     normalized = normalize_provider(provider)
-    spec = COMPONENT_ANALYSIS_SPEC
+    image_parts = _latest_user_image_parts(history)
+    has_drawing_input = bool(image_parts) and _spec is None
+    phase = "drawing_review" if _spec else "drawing_reading" if has_drawing_input else "component_analysis"
+    phase_text = "Memeriksa pembacaan gambar dan dimensinya..." if _spec else "Membaca tampak, potongan, dimensi dan komponen..." if has_drawing_input else "Menganalisis desain dan menghitung komponen..."
+    yield {"event": "status", "data": {"text": phase_text, "phase": phase}}
+    blueprint_schema = next(spec["parameters"] for spec in _BUILTIN_ORCHESTRATOR_TOOL_SPECS if spec["name"] == "register_blueprint_analysis")
+    spec = _spec or (analysis_spec(COMPONENT_ANALYSIS_SPEC, blueprint_schema) if has_drawing_input else COMPONENT_ANALYSIS_SPEC)
+    analysis_prompt = _prompt or (COMPONENT_ANALYSIS_PROMPT + (READING_PROMPT if has_drawing_input else ""))
+    working_history = list(history)
+    if has_drawing_input and project_folder and Path(project_folder).is_dir():
+        existing_files = sorted(path.name for path in Path(project_folder).iterdir()
+                                if path.is_file() and path.suffix.lower() in {".sldprt", ".sldasm"})
+        if existing_files:
+            working_history.append(types.Content(role="user", parts=[types.Part.from_text(text=(
+                "KONTEKS NAMA FILE PROYEK (bukan dimensi sumber):\n" + json.dumps(existing_files[:200], ensure_ascii=False)
+                + "\nKOMPONEN PROGRES YANG HARUS DIPERTAHANKAN:\n" + json.dumps(existing_parts or [], ensure_ascii=False)
+                + "\nJika membuat komponen baru, pilih nama dokumen deskriptif yang belum dipakai (misalnya akhiran _2). "
+                "Gunakan nama yang sama pada seluruh tabel/bukti/fitur komponen tersebut. Jangan menimpa atau membuat ulang komponen progres yang sudah ada."
+            ))]))
     for attempt in range(2):
         if stop_event and stop_event.is_set():
             raise asyncio.CancelledError()
@@ -4339,9 +4369,9 @@ async def analyze_design_components(
             declaration = types.FunctionDeclaration(name=spec["name"], description=spec["description"],
                                                     parameters_json_schema=spec["parameters"])
             task = asyncio.create_task(generate_with_tier_fallback(
-                client=client, contents=history,
+                client=client, contents=working_history,
                 config=types.GenerateContentConfig(
-                    system_instruction=COMPONENT_ANALYSIS_PROMPT,
+                    system_instruction=analysis_prompt,
                     tools=[types.Tool(function_declarations=[declaration])], temperature=0.1,
                     tool_config=types.ToolConfig(function_calling_config=types.FunctionCallingConfig(
                         mode="ANY", allowed_function_names=[spec["name"]])),
@@ -4350,7 +4380,7 @@ async def analyze_design_components(
             ))
         else:
             cfg = get_openai_provider_config(normalized, model_override=openai_model)
-            messages = _convert_history_to_openai_messages(history, COMPONENT_ANALYSIS_PROMPT, include_images=True)
+            messages = _convert_history_to_openai_messages(working_history, analysis_prompt, include_images=True)
             task = asyncio.create_task(generate_openai_completion(
                 messages=messages,
                 openai_tools=[{"type": "function", "function": {
@@ -4370,7 +4400,7 @@ async def analyze_design_components(
                 except asyncio.TimeoutError:
                     if time.monotonic() - last_heartbeat > 6:
                         last_heartbeat = time.monotonic()
-                        yield {"event": "status", "data": {"text": "AI sedang mengenali komponen pada desain...", "phase": "component_analysis"}}
+                        yield {"event": "status", "data": {"text": phase_text, "phase": phase}}
             response, _, _ = await task
             while not events.empty():
                 yield events.get_nowait()
@@ -4387,10 +4417,58 @@ async def analyze_design_components(
                 calls = getattr(message, "tool_calls", None) or []
                 raw = next((c.function.arguments for c in calls if c.function.name == spec["name"]), None)
                 report = json.loads(raw) if isinstance(raw, str) else raw
+            if _spec is not None:
+                if not isinstance(report, dict):
+                    raise ValueError("Laporan pemeriksaan gambar belum valid.")
+                yield {"event": "_structured_result", "data": report}
+                return
             analysis = normalize_component_analysis(report)
-        except (ValueError, TypeError, KeyError, AttributeError, IndexError):
+            if has_drawing_input:
+                if report.get("image_kind") not in {"technical_drawing", "photo", "unknown"}:
+                    raise ValueError("image_kind harus technical_drawing/photo/unknown; baca jenis gambar dahulu.")
+                analysis["image_kind"] = report["image_kind"]
+                analysis["drawing_source"] = source_fingerprint(image_parts)
+                if report["image_kind"] == "technical_drawing":
+                    reading = validate_reading(report.get("drawing_reading"), analysis["components"])
+                    if reading["status"] == "awaiting_review" and project_folder:
+                        known_parts = {component_file_key(part["path"]) for part in existing_parts or [] if part.get("path")}
+                        for part in reading["blueprint"]["component_dimensions_mm"]:
+                            name = part["component"]
+                            filename = name if str(name).lower().endswith(".sldprt") else f"{name}.SLDPRT"
+                            target = Path(project_folder) / filename
+                            if target.exists() and component_file_key(str(target)) not in known_parts:
+                                raise ValueError(f"Nama dokumen {name} sudah dipakai file lain; pilih nama unik tanpa mengubah dimensinya.")
+                    if reading["status"] == "awaiting_review":
+                        yield {"event": "status", "data": {"text": "Memeriksa angka, potongan, dan rantai dimensi sebelum pemodelan...", "phase": "drawing_review"}}
+                        review_history = [types.Content(role="user", parts=[
+                            *image_parts, types.Part.from_text(text="TABEL SPESIFIKASI:\n" + json.dumps(reading, ensure_ascii=False)),
+                            types.Part.from_text(text="PERMINTAAN/KOREKSI PENGGUNA:\n" + "\n".join(
+                                part.text for content in history if content.role == "user" for part in content.parts or [] if part.text
+                            )[-12000:])])]
+                        review = None
+                        async for event in analyze_design_components(
+                            client=client, history=review_history, provider=provider, tier=tier,
+                            openai_model=openai_model, stop_event=stop_event, _spec=REVIEW_SPEC, _prompt=REVIEW_PROMPT,
+                        ):
+                            if event["event"] == "_structured_result":
+                                review = event["data"]
+                            else:
+                                yield event
+                        if (not isinstance(review, dict) or type(review.get("match")) is not bool
+                                or not isinstance(review.get("critical_issues"), list)
+                                or not all(isinstance(issue, str) and issue.strip() for issue in review["critical_issues"])):
+                            raise ValueError("Pemeriksaan sumber gambar belum menghasilkan keputusan yang valid.")
+                        reading["status"] = "verified" if review["match"] and not review["critical_issues"] else "needs_clarification"
+                        if reading["status"] != "verified":
+                            reading["critical_unknowns"] = review["critical_issues"] or ["Dimensi pada gambar belum dapat dipastikan; mohon berikan crop tajam tampak potongan dan ukurannya."]
+                    reading["version"] = READING_VERSION
+                    analysis["drawing_reading"] = reading
+                elif report["image_kind"] == "unknown":
+                    analysis["drawing_reading"] = {"status": "needs_clarification", "critical_unknowns": ["Jenis atau isi gambar belum terbaca. Mohon kirim gambar asli atau crop tajam bagian model dan dimensi."]}
+        except (ValueError, TypeError, KeyError, AttributeError, IndexError) as invalid_analysis:
             if attempt == 0:
-                yield {"event": "status", "data": {"text": "Memperjelas daftar dan jumlah komponen..."}}
+                working_history.append(types.Content(role="user", parts=[types.Part.from_text(text="Perbaiki laporan analisis sebelumnya tanpa CAD: " + str(invalid_analysis))]))
+                yield {"event": "status", "data": {"text": "Memperjelas pembacaan dan konsistensi dimensi..."}}
                 continue
             raise RuntimeError("AI belum menghasilkan analisis komponen yang valid. Pemodelan belum dijalankan; coba ulang.")
         yield {"event": "component_analysis", "data": analysis}
@@ -4421,6 +4499,7 @@ async def execute_cad_turn(
     require_component_analysis: bool = False,
     assembly_progress: dict[str, Any] | None = None,
     assembly_followup: str | None = None,
+    thread_receipts: list[dict[str, Any]] | None = None,
 ) -> AsyncGenerator[dict[str, Any], None]:
     """
     Eksekusi satu giliran pemodelan CAD secara interaktif (Gemini, DeepSeek/Zro, atau NaraRouter)
@@ -4441,11 +4520,23 @@ async def execute_cad_turn(
         assembly_mode = None
     if component_analysis is not None:
         component_analysis = normalize_component_analysis(component_analysis)
+    if require_component_analysis and not assembly_followup and _latest_user_image_parts(history) and component_analysis is not None:
+        reading = component_analysis.get("drawing_reading") or {}
+        valid_cached_drawing = True
+        if component_analysis.get("image_kind") == "technical_drawing":
+            try:
+                valid_cached_drawing = bool(verified_blueprint(component_analysis, source_fingerprint(_latest_user_image_parts(history))))
+            except (ValueError, TypeError, KeyError):
+                valid_cached_drawing = False
+        if (component_analysis.get("drawing_source") != source_fingerprint(_latest_user_image_parts(history))
+                or reading.get("status") == "needs_clarification" or not valid_cached_drawing):
+            component_analysis = None
     if require_component_analysis and component_analysis is None:
         try:
             async for analysis_event in analyze_design_components(
                 client=client, history=history, provider=provider, tier=tier,
-                openai_model=openai_model, stop_event=stop_event,
+                openai_model=openai_model, stop_event=stop_event, project_folder=project_folder,
+                existing_parts=(assembly_progress or {}).get("parts", []),
             ):
                 if analysis_event["event"] == "component_analysis":
                     component_analysis = analysis_event["data"]
@@ -4458,12 +4549,20 @@ async def execute_cad_turn(
             yield {"event": "error", "data": {"error": error, "code": "component_analysis_failed"}}
             yield {"event": "done", "data": {"status": "error", "text": error}}
             return
+    if component_analysis and (component_analysis.get("drawing_reading") or {}).get("status") == "needs_clarification":
+        question = reading_questions(component_analysis["drawing_reading"])
+        yield {"event": "assistant_message", "data": {"text": question["intro"]}}
+        yield {"event": "clarification", "data": question}
+        yield {"event": "done", "data": {"status": "waiting_user_clarification", "text": question["intro"]}}
+        return
     if component_analysis and component_analysis["component_count"] >= 2 and assembly_mode is None:
         choice = assembly_choice(component_analysis)
         yield {"event": "assistant_message", "data": {"text": choice["intro"]}}
         yield {"event": "clarification", "data": choice}
         yield {"event": "done", "data": {"status": "waiting_user_clarification", "text": choice["intro"]}}
         return
+    protected_blueprint = (verified_blueprint(component_analysis, source_fingerprint(_latest_user_image_parts(history)))
+                           if component_analysis and not assembly_followup else None)
     turn_started_at = time.monotonic()
     effective_provider = normalize_provider(provider)
     image_context_for_iteration = bool(has_images) or _history_has_images(history)
@@ -4517,6 +4616,10 @@ async def execute_cad_turn(
     assembly_checks: dict[str, tuple[int, bool]] = {}
     assembly_check_errors: dict[str, str] = {}
     assembly_target: str | None = None
+    assembly_handle: str | None = None
+    assembly_ai_name: str | None = None
+    assembly_saved_step = -1
+    assembly_save_error: str | None = None
     last_assembly_audit_step = -1
     doc_new_called = False
     latest_plan_tasks = [
@@ -4541,6 +4644,8 @@ async def execute_cad_turn(
     tools_called_count = 0
     doc_new_name: str | None = None
     saved_part_info: dict[str, Any] | None = None
+    model_target: str | None = None
+    document_save_error: str | None = None
     accumulated_assistant_text: list[str] = []
     recent_tool_names: list[str] = []
     stalled_loop_streak = 0
@@ -4576,23 +4681,32 @@ async def execute_cad_turn(
     blueprint_feature_sequence: list[dict[str, Any]] = []
     blueprint_units = "mm"
     blueprint_analysis_registered = False
+    drawing_threads = DrawingThreadChecks(thread_receipts)
+    drawing_dimensions = DrawingDimensionChecks()
+    last_model_info_doc = None
     clarification_requested = False
-    turn_has_images = _latest_user_has_images(history) if has_images is None else has_images
+    turn_has_images = bool(protected_blueprint) or (_latest_user_has_images(history) if has_images is None else has_images)
     if turn_has_images:
         history = _compact_prior_user_images(history)
     turn_reference_image_parts = _latest_user_image_parts(history) if turn_has_images else []
     history_has_images = _history_has_images(history)
-    image_context_active = turn_has_images or history_has_images
+    image_context_active = not assembly_followup and (turn_has_images or history_has_images)
     visual_critic_terminal = not turn_has_images
+    visual_critic_passed = not turn_has_images
     design_confirmation_present = _has_design_confirmation_for_latest_image(history)
     effective_tier = normalize_tier(tier)
     is_openai_provider = effective_provider in ("deepseek", "nararouter", "mecutin", "sandbase", "openrouter", "ninerouter")
     available_mcp_tool_names = (
         {tool.name for tool in mcp_tools} if mcp_tools is not None else None
     )
+    read_only_tools = set(READ_ONLY_TOOL_NAMES)
     mcp_tool_allowed_props: dict[str, set[str]] = {}
     if mcp_tools is not None:
         for tool in mcp_tools:
+            annotations = getattr(tool, "annotations", None)
+            hint = annotations.get("readOnlyHint") if isinstance(annotations, dict) else getattr(annotations, "readOnlyHint", None)
+            if hint is True: read_only_tools.add(tool.name)
+            elif hint is False: read_only_tools.discard(tool.name)
             raw_schema = getattr(tool, "input_schema", None)
             if not isinstance(raw_schema, dict):
                 raw_schema = getattr(tool, "inputSchema", None)
@@ -4604,6 +4718,13 @@ async def execute_cad_turn(
     dynamic_system_prompt = SYSTEM_PROMPT + "\n\n" + ASSEMBLY_PROTOCOL
     if component_analysis:
         dynamic_system_prompt += "\nHASIL ANALISIS KOMPONEN (ikuti daftar ini):\n" + json.dumps(component_analysis, ensure_ascii=False)
+    if protected_blueprint:
+        dynamic_system_prompt += (
+            "\nPEMBACAAN GAMBAR SUDAH DIPERIKSA DAN DIKUNCI. Orchestrator otomatis mendaftarkan blueprint tersebut; "
+            "jangan panggil register_blueprint_analysis lagi atau mengubah angka agar mengikuti model salah. "
+            "Langsung eksekusi feature_sequence dalam batch per komponen, satu profil revolve untuk poros bertingkat bila sesuai. "
+            "Jika hasil geometri berbeda, koreksi fitur dan periksa checkpoint komponen, bukan membaca ulang seluruh gambar."
+        )
     if assembly_followup:
         dynamic_system_prompt += f"\nPROSES LANJUTAN PENGGUNA: {assembly_followup}. Assembly sudah selesai; kerjakan hanya tambahan ini, jangan buat ulang part/assembly."
     if saved_components:
@@ -4718,7 +4839,9 @@ BOM/exploded view pada pesan error atau plan versi lama BUKAN prasyarat assembly
             if func_args is None
             else session.call_tool(func_name, arguments=func_args)
         )
-        return await asyncio.wait_for(call, timeout=45)
+        # Native modelled threads allow 120 s; do not cancel them at the generic
+        # 45 s limit while SOLIDWORKS is still constructing the helix.
+        return await asyncio.wait_for(call, timeout=130 if func_name == "feature_thread" else 45)
 
     async def ensure_isometric_fit_view() -> None:
         """Pastikan viewport SOLIDWORKS aktif tampil Isometric + Zoom to Fit."""
@@ -4842,14 +4965,17 @@ BOM/exploded view pada pesan error atau plan versi lama BUKAN prasyarat assembly
             )
         return None
 
-    def assembly_quality_issues() -> list[str]:
+    def assembly_quality_issues(*, include_save: bool = True) -> list[str]:
         if assembly_mode != "assembly":
             return []
         if not assembly_target:
             return [assembly_phase_issue(component_analysis, saved_components, followup=bool(assembly_followup))]
         issues = []
-        if not current_component_saved:
-            issues.append("Simpan dokumen assembly aktif dengan doc_save setelah koreksi")
+        if include_save:
+            if project_folder and assembly_saved_step < last_model_change_tool_call_count:
+                issues.append(assembly_save_error or "File assembly belum terverifikasi tersimpan otomatis di folder proyek")
+            elif not project_folder and not current_component_saved:
+                issues.append("Simpan dokumen assembly aktif dengan doc_save setelah koreksi")
         for check in required_assembly_checks:
             outcome = assembly_checks.get(check)
             if not outcome or not outcome[1]:
@@ -4886,7 +5012,9 @@ BOM/exploded view pada pesan error atau plan versi lama BUKAN prasyarat assembly
             and (not material_requested or material_set_done)
             and controller_ready
             and not assembly_quality_issues()
-            and _get_blueprint_bbox_mismatch() is None
+            and not drawing_threads.issues()
+            and not drawing_dimensions.issues()
+            and (bool(assembly_mode) or _get_blueprint_bbox_mismatch() is None)
             and not rebuild_quality_errors
             and screenshot_count > 0
             and last_screenshot_iteration is not None
@@ -4900,12 +5028,12 @@ BOM/exploded view pada pesan error atau plan versi lama BUKAN prasyarat assembly
             workflow_quality_ready()
             and last_screenshot_iteration is not None
             and last_screenshot_iteration < current_iter_idx
-            and (not turn_has_images or visual_critic_terminal)
+            and visual_critic_passed
         )
 
     async def run_visual_shape_critic_if_ready() -> bool:
         """Return True when a critique requested another CAD iteration."""
-        nonlocal visual_revision_count, visual_critic_terminal
+        nonlocal visual_revision_count, visual_critic_terminal, visual_critic_passed
         nonlocal visual_critic_feedback, last_visual_critic_tool_call_count
         if (
             not turn_has_images
@@ -4948,6 +5076,9 @@ BOM/exploded view pada pesan error atau plan versi lama BUKAN prasyarat assembly
                                 "units": blueprint_units,
                                 "overall_dimensions_mm": blueprint_overall_dims,
                                 "required_features": blueprint_feature_sequence,
+                                "thread_execution_receipts": drawing_threads.receipts,
+                                "component_dimensions_mm": drawing_dimensions.expected,
+                                "dimension_evidence": ((component_analysis or {}).get("drawing_reading") or {}).get("dimensions", []),
                             },
                             ensure_ascii=False,
                             separators=(",", ":"),
@@ -5016,23 +5147,26 @@ BOM/exploded view pada pesan error atau plan versi lama BUKAN prasyarat assembly
         except Exception as critic_err:
             turn_error_msg = f"Visual Shape Critic gagal: {redact_api_keys(str(critic_err))[:240]}"
             await emit_callback("status", {"text": turn_error_msg})
-            if effective_provider == "deepseek" or deepseek_buy_route:
-                visual_critic_terminal = True
+            visual_critic_feedback = turn_error_msg
             # Fail closed for image-based modeling: never claim visual verification passed.
             return False
 
         critique = _parse_visual_shape_critique(critique_text)
         if critique is None:
             turn_error_msg = "Visual Shape Critic mengembalikan JSON yang tidak valid; koreksi visual belum dapat diverifikasi."
+            visual_critic_feedback = turn_error_msg
             await emit_callback("status", {"text": turn_error_msg})
             return False
 
+        await emit_callback("visual_review", critique)
         if critique["match"] or visual_revision_count >= 2:
             visual_critic_terminal = True
+            visual_critic_passed = critique["match"]
             if not critique["match"]:
+                visual_critic_feedback = "Batas dua revisi visual tercapai; model belum sesuai referensi: " + "; ".join(critique["critical_issues"])
                 await emit_callback(
                     "status",
-                    {"text": "Batas dua revisi visual tercapai; melanjutkan finalisasi dengan sisa catatan kritik."},
+                    {"text": visual_critic_feedback},
                 )
             else:
                 await emit_callback("status", {"text": "Visual Shape Critic: bentuk cocok dengan gambar referensi."})
@@ -5072,8 +5206,18 @@ BOM/exploded view pada pesan error atau plan versi lama BUKAN prasyarat assembly
         func_name: str,
         func_args: dict[str, Any],
     ) -> AsyncGenerator[tuple[str, Any], None]:
-        nonlocal cad_modifications_performed, com_connection_error, doc_new_called, doc_new_name, geometry_tools_executed, tools_called_count, feature_delete_count, material_set_done, material_or_cleanup_called, screenshot_count, auto_plan_tasks, last_model_change_iteration, last_screenshot_iteration, last_feature_list_iteration, last_model_info_iteration, last_model_body_count, last_model_box_size, last_rebuild_iteration, last_rebuild_tool_call_count, last_model_info_tool_call_count, last_screenshot_tool_call_count, last_model_change_tool_call_count, last_screenshot_image_parts, recent_screenshot_views, rebuild_quality_errors, appearance_set_count
-        nonlocal current_component_saved, has_locked_done_stage, locked_geometry_checkpoint, active_document_kind, current_component_geometry, current_component_rebuilt, assembly_target
+        nonlocal model_target, cad_modifications_performed, com_connection_error, doc_new_called, doc_new_name, geometry_tools_executed, tools_called_count, feature_delete_count, material_set_done, material_or_cleanup_called, screenshot_count, auto_plan_tasks, last_model_change_iteration, last_screenshot_iteration, last_feature_list_iteration, last_model_info_iteration, last_model_body_count, last_model_box_size, last_rebuild_iteration, last_rebuild_tool_call_count, last_model_info_tool_call_count, last_screenshot_tool_call_count, last_model_change_tool_call_count, last_screenshot_image_parts, recent_screenshot_views, rebuild_quality_errors, appearance_set_count
+        nonlocal current_component_saved, has_locked_done_stage, locked_geometry_checkpoint, active_document_kind, current_component_geometry, current_component_rebuilt, assembly_target, assembly_handle, assembly_saved_step, assembly_ai_name
+        nonlocal visual_critic_terminal, visual_critic_passed
+        nonlocal last_model_info_doc
+        if protected_blueprint and func_name == "doc_new" and str(func_args.get("type", "part")).lower() == "part":
+            planned_names = ([protected_blueprint["part_name"]] if assembly_mode == "unified" else
+                             [part["component"] for part in protected_blueprint["component_dimensions_mm"]])
+            if not func_args.get("name") and len(planned_names) == 1:
+                func_args["name"] = planned_names[0]
+            if document_key(func_args.get("name")) not in {document_key(name) for name in planned_names}:
+                yield ("done", ([], True, "Gunakan nama dokumen part dari spesifikasi terkunci: " + ", ".join(planned_names)))
+                return
         if func_name in {"asm_bom", "asm_explode"} and func_name not in optional_tools:
             yield ("done", ([], True, "BOM dan exploded view hanya boleh dibuat setelah assembly selesai dan pengguna memilih proses lanjutan."))
             return
@@ -5104,6 +5248,11 @@ BOM/exploded view pada pesan error atau plan versi lama BUKAN prasyarat assembly
                 yield ("done", ([], True, "Verifikasi model_info setelah perubahan terakhir: model gabungan harus tepat satu solid body sebelum disimpan."))
                 return
         if assembly_mode == "assembly" and component_analysis:
+            if func_name == "doc_save" and active_document_kind == "part" and drawing_dimensions.expected:
+                dimension_issue = drawing_dimensions.check(last_model_info_doc, last_model_box_size)
+                if dimension_issue:
+                    yield ("done", ([], True, dimension_issue))
+                    return
             if func_name == "doc_new" and str(func_args.get("type", "part")).lower() == "assembly":
                 if len(saved_components) < len(component_analysis["components"]):
                     yield ("done", ([], True, assembly_phase_issue(component_analysis, saved_components)))
@@ -5125,6 +5274,7 @@ BOM/exploded view pada pesan error atau plan versi lama BUKAN prasyarat assembly
         allowed_props = mcp_tool_allowed_props.get(func_name)
         if allowed_props is not None:
             func_args = {k: v for k, v in func_args.items() if k in allowed_props}
+        call_read_only = func_name in read_only_tools or (func_name == "model_cut_list" and not func_args.get("update", False))
         step_started_at = time.monotonic()
         tools_called_count += 1
         step_number = tools_called_count
@@ -5142,8 +5292,6 @@ BOM/exploded view pada pesan error atau plan versi lama BUKAN prasyarat assembly
                 yield ("event", {"event": "clarification", "data": choice})
             yield ("done", ([], True, "Assembly belum disetujui; jangan menjalankan perakitan."))
             return
-        if func_name not in READ_ONLY_TOOL_NAMES:
-            cad_modifications_performed = True
         yield (
             "event",
             {
@@ -5171,8 +5319,9 @@ BOM/exploded view pada pesan error atau plan versi lama BUKAN prasyarat assembly
         try:
             tool_result = await call_mcp_tool(func_name, func_args)
         except asyncio.TimeoutError:
-            error_text = f"Timeout: Tool MCP {func_name} melebihi 45 detik."
-            print(f"[WARN] {func_name} timeout setelah 45s.")
+            tool_timeout = 130 if func_name == "feature_thread" else 45
+            error_text = f"Timeout: Tool MCP {func_name} melebihi {tool_timeout} detik."
+            print(f"[WARN] {func_name} timeout setelah {tool_timeout}s.")
         except Exception as call_err:
             error_text = f"Error eksekusi: {call_err}"
         else:
@@ -5208,11 +5357,31 @@ BOM/exploded view pada pesan error atau plan versi lama BUKAN prasyarat assembly
             )
             return
 
+        if not tool_result.is_error and not call_read_only and func_name not in FILE_ONLY_TOOL_NAMES:
+            cad_modifications_performed = True
+            if visual_critic_passed and turn_has_images and func_name != "doc_save":
+                visual_critic_passed = False
+                visual_critic_terminal = False
+        if not tool_result.is_error:
+            try:
+                target_payload = json.loads("\n".join(item.text for item in tool_result.content if getattr(item, "type", None) == "text"))
+            except (ValueError, TypeError):
+                target_payload = {}
+            if isinstance(target_payload, dict):
+                target_document = target_payload.get("document") or {}
+                if func_name in {"doc_new", "doc_open", "doc_activate", "doc_save"} and isinstance(target_document, dict):
+                    model_target = target_document.get("handle") or target_document.get("title") or model_target
+                elif not call_read_only and func_name not in FILE_ONLY_TOOL_NAMES:
+                    model_target = func_args.get("doc") or model_target or target_payload.get("doc")
+
         if func_name == "doc_new" and not tool_result.is_error:
             doc_new_called = True
             active_document_kind = str(func_args.get("type", "part")).lower()
             if active_document_kind == "assembly":
                 assembly_target = str(func_args.get("name") or "") or None
+                assembly_ai_name = assembly_target
+                assembly_handle = None
+                assembly_saved_step = -1
             current_component_geometry = False
             current_component_rebuilt = False
             if assembly_mode:
@@ -5225,7 +5394,7 @@ BOM/exploded view pada pesan error atau plan versi lama BUKAN prasyarat assembly
             requested_part_name = func_args.get("name")
             if isinstance(requested_part_name, str) and requested_part_name.strip():
                 doc_new_name = requested_part_name.strip()
-        elif not tool_result.is_error and is_geometry_modeling_tool(func_name):
+        elif not tool_result.is_error and not call_read_only and is_geometry_modeling_tool(func_name):
             geometry_tools_executed += 1
             current_component_geometry = True
             current_component_rebuilt = False
@@ -5246,6 +5415,9 @@ BOM/exploded view pada pesan error atau plan versi lama BUKAN prasyarat assembly
                     saved_document = {}
                 saved_path = str(saved_payload.get("savedTo") or saved_document.get("path") or func_args.get("path") or "")
                 saved_kind = saved_document.get("type") or active_document_kind
+                if saved_kind == "assembly" and (not assembly_handle or saved_document.get("handle") == assembly_handle):
+                    assembly_target = saved_document.get("title") or assembly_target
+                    assembly_handle = saved_document.get("handle") or assembly_handle
                 if assembly_mode == "assembly" and saved_kind == "part" and saved_path.lower().endswith(".sldprt"):
                     if not any(component_file_key(part["path"]) == component_file_key(saved_path) for part in saved_components):
                         saved_components.append({"name": saved_document.get("title") or doc_new_name or Path(saved_path).stem, "path": saved_path})
@@ -5339,6 +5511,25 @@ BOM/exploded view pada pesan error atau plan versi lama BUKAN prasyarat assembly
             last_screenshot_tool_call_count = step_number
 
         joined_text = "\n".join(result_text)
+        if not tool_result.is_error and not call_read_only and func_name not in FILE_ONLY_TOOL_NAMES | {"doc_save"} and active_document_kind == "part":
+            try:
+                changed_payload = json.loads(joined_text)
+            except (ValueError, TypeError):
+                changed_payload = {}
+            changed_doc = changed_payload.get("doc") if isinstance(changed_payload, dict) else None
+            drawing_dimensions.invalidate(changed_doc or func_args.get("doc") or doc_new_name)
+        if not tool_result.is_error and func_name in {"feature_thread", "feature_delete", "feature_suppress_set", "doc_new"}:
+            try:
+                thread_payload = json.loads(joined_text)
+            except (ValueError, TypeError):
+                thread_payload = {}
+            thread_document = thread_payload.get("doc") if isinstance(thread_payload, dict) else None
+            thread_document = thread_document or func_args.get("doc") or doc_new_name
+            if func_name == "feature_thread":
+                drawing_threads.record(func_name, func_args, thread_payload, document=thread_document)
+            else:
+                drawing_threads.invalidate(thread_document)
+            yield ("event", {"event": "thread_verification", "data": {"receipts": list(drawing_threads.receipts)}})
         if not tool_result.is_error and func_name in {"feature_list", "model_info"}:
             try:
                 audit_payload = json.loads(joined_text)
@@ -5349,6 +5540,8 @@ BOM/exploded view pada pesan error atau plan versi lama BUKAN prasyarat assembly
             else:
                 last_model_info_iteration = current_iter_idx
                 last_model_info_tool_call_count = step_number
+                last_model_info_doc = (audit_payload.get("doc") if isinstance(audit_payload, dict) else None) or func_args.get("doc") or doc_new_name
+                last_model_box_size = None
 
                 def find_body_count(value: Any) -> int | None:
                     if isinstance(value, dict):
@@ -5384,6 +5577,10 @@ BOM/exploded view pada pesan error atau plan versi lama BUKAN prasyarat assembly
                             last_model_box_size = [float(v) for v in box_obj["size"]]
                         except (TypeError, ValueError):
                             pass
+                if active_document_kind == "part" and drawing_dimensions.expected:
+                    dimension_issue = drawing_dimensions.check(last_model_info_doc, last_model_box_size)
+                    if dimension_issue:
+                        joined_text += "\n" + dimension_issue
         if not tool_result.is_error and func_name in {"doc_new", "doc_open", "doc_activate", "doc_list"}:
             try:
                 document_payload = json.loads(joined_text)
@@ -5392,12 +5589,12 @@ BOM/exploded view pada pesan error atau plan versi lama BUKAN prasyarat assembly
             if isinstance(document_payload, dict):
                 document = document_payload.get("document", {})
                 if not document and func_name == "doc_list":
-                    docs = document_payload.get("documents", [])
-                    document = next((d for d in docs if d.get("type") == "assembly" and (d.get("target") or d.get("active"))), {})
+                    document = select_assembly_document(document_payload, assembly_handle or assembly_target) or {}
                 if isinstance(document, dict) and document.get("type") in {"part", "assembly"}:
                     active_document_kind = document["type"]
                 if isinstance(document, dict) and document.get("type") == "assembly":
                     assembly_target = document.get("title") or document_payload.get("doc") or assembly_target
+                    assembly_handle = document.get("handle") or assembly_handle
                     active_document_kind = "assembly"
 
         if func_name in required_assembly_checks or (not tool_result.is_error and func_name.startswith("asm_")):
@@ -5466,6 +5663,76 @@ BOM/exploded view pada pesan error atau plan versi lama BUKAN prasyarat assembly
         ]
         yield ("result", (response_parts, bool(tool_result.is_error), joined_text, response_payload))
 
+    async def save_verified_assembly() -> AsyncGenerator[dict[str, Any], None]:
+        """Persist the audited assembly in the chosen project, independently of part-save flags."""
+        nonlocal assembly_saved_step, assembly_save_error, saved_part_info
+        if not project_folder or (stop_event and stop_event.is_set()):
+            return
+        try:
+            if not Path(project_folder).is_dir():
+                raise ValueError("Folder proyek tidak tersedia untuk menyimpan assembly.")
+            listing = None
+            async for kind, data in execute_tool_step("doc_list", {}):
+                if kind == "event":
+                    yield data
+                elif kind == "result" and not data[1]:
+                    listing = json.loads(data[2])
+            document = select_assembly_document(listing or {}, assembly_handle or assembly_target)
+            if not document:
+                raise ValueError("Dokumen assembly yang diverifikasi tidak ditemukan; penyimpanan dokumen lain diblokir.")
+            ref = document.get("handle") or document.get("title") or document.get("path")
+            if not ref:
+                raise ValueError("Identitas dokumen assembly belum tersedia.")
+            title = document.get("title") or document.get("name") or assembly_target
+            existing = document.get("path") or document.get("fullPath")
+            folder = Path(project_folder).resolve()
+            in_project = bool(existing and Path(existing).suffix.lower() == ".sldasm" and same_path(Path(existing).resolve().parent, folder))
+            target = Path(existing).resolve() if in_project else folder / resolve_autosave_filename(
+                doc_new_name=assembly_ai_name or title, active_doc_title=title,
+                user_prompt=_latest_user_prompt(history), document_extension=".SLDASM")
+            if (assembly_saved_step >= last_model_change_tool_call_count and in_project
+                    and document.get("dirty") is not True and saved_part_info
+                    and same_path(saved_part_info["path"], target) and target.is_file() and target.stat().st_size > 0):
+                return
+            if not in_project:
+                base = target
+                index = 2
+                while target.exists():
+                    target = base.with_name(f"{base.stem}_{index}{base.suffix}")
+                    index += 1
+            args = {"doc": ref, "mode": "inPlace"} if in_project else {
+                "doc": ref, "mode": "as", "path": str(target), "overwrite": False}
+            if stop_event and stop_event.is_set():
+                return
+            yield {"event": "status", "data": {"text": f"Menyimpan assembly {target.name} ke folder proyek..."}}
+            payload = None
+            error = "Penyimpanan assembly tidak berhasil dijalankan."
+            async for kind, data in execute_tool_step("doc_save", args):
+                if kind == "event":
+                    yield data
+                elif kind == "result":
+                    if data[1]:
+                        error = data[2]
+                        try:
+                            details = json.loads(error)
+                            if isinstance(details, dict):
+                                error = str(details.get("error") or details.get("message") or error)
+                        except (ValueError, TypeError):
+                            pass
+                    else:
+                        payload = json.loads(data[2])
+            if not isinstance(payload, dict):
+                raise ValueError(error)
+            saved_part_info = verify_assembly_save(payload, target)
+            assembly_saved_step = tools_called_count
+            assembly_save_error = None
+            yield {"event": "autosave", "data": saved_part_info}
+        except Exception as exc:
+            assembly_saved_step = -1
+            saved_part_info = None
+            assembly_save_error = "Assembly belum tersimpan: " + redact_api_keys(str(exc))
+            yield {"event": "autosave_error", "data": {"error": assembly_save_error}}
+
     async def audit_assembly(notify_model: bool = False) -> AsyncGenerator[dict[str, Any], None]:
         """Run mandatory checks ourselves; an LLM's completed plan is not evidence."""
         nonlocal last_assembly_audit_step
@@ -5480,6 +5747,9 @@ BOM/exploded view pada pesan error atau plan versi lama BUKAN prasyarat assembly
         fresh = all(assembly_checks.get(name, (-1, False))[0] > last_model_change_tool_call_count
                     for name in FRESH_ASSEMBLY_CHECKS)
         if fresh and last_assembly_audit_step >= last_model_change_tool_call_count:
+            if not assembly_quality_issues(include_save=False):
+                async for save_event in save_verified_assembly():
+                    yield save_event
             return
         yield {"event": "status", "data": {"text": "Memeriksa ulang komponen, mate, dan benturan assembly..."}}
         for tool in ("doc_rebuild", *FRESH_ASSEMBLY_CHECKS):
@@ -5496,6 +5766,9 @@ BOM/exploded view pada pesan error atau plan versi lama BUKAN prasyarat assembly
                 if item_type == "event":
                     yield item_data
         last_assembly_audit_step = tools_called_count
+        if not assembly_quality_issues(include_save=False):
+            async for save_event in save_verified_assembly():
+                yield save_event
         issues = assembly_quality_issues()
         if notify_model and issues:
             feedback = "VERIFIKASI ASSEMBLY BELUM LULUS: " + "; ".join(issues) + ". Koreksi hanya masalah ini, pertahankan part yang selesai."
@@ -5619,7 +5892,7 @@ BOM/exploded view pada pesan error atau plan versi lama BUKAN prasyarat assembly
             if not plan_error and assembly_mode == "assembly" and plan_tasks and all(t["status"] == "done" for t in plan_tasks):
                 async for audit_event in audit_assembly():
                     yield ("event", audit_event)
-                problems = assembly_quality_issues()
+                problems = [*assembly_quality_issues(), *drawing_threads.issues(), *drawing_dimensions.issues()]
                 if problems:
                     plan_error = "Tahap assembly belum boleh selesai: " + "; ".join(problems)
                     # Keep earlier completed parts locked; only reopen final verification.
@@ -5729,6 +6002,9 @@ BOM/exploded view pada pesan error atau plan versi lama BUKAN prasyarat assembly
             return
 
         if func_name == "register_blueprint_analysis":
+            if protected_blueprint and func_args != protected_blueprint:
+                yield ("done", ({"is_error": True, "error": "Spesifikasi gambar sudah diperiksa dan dikunci; jangan mengganti dimensi/fitur untuk menerima geometri yang salah. Ikuti blueprint pada hasil analisis komponen."}, []))
+                return
             part_name = func_args.get("part_name")
             units = func_args.get("units", "mm")
             views = func_args.get("views_detected")
@@ -5794,6 +6070,12 @@ BOM/exploded view pada pesan error atau plan versi lama BUKAN prasyarat assembly
                     if analysis_error:
                         break
 
+            if not analysis_error:
+                runtime_dimensions = ([{"component": part_name, **{axis: dimensions[axis] for axis in ("length", "width", "height")}}] if assembly_mode == "unified"
+                                      else func_args.get("component_dimensions_mm"))
+                analysis_error = drawing_dimensions.register(runtime_dimensions, required_count=(
+                    len(component_analysis["components"]) if turn_has_images and assembly_mode == "assembly" and component_analysis and not assembly_followup else 0
+                ))
             if analysis_error:
                 yield ("done", ({"is_error": True, "error": analysis_error}, []))
             else:
@@ -5801,11 +6083,15 @@ BOM/exploded view pada pesan error atau plan versi lama BUKAN prasyarat assembly
                 blueprint_part_name = part_name.strip()
                 blueprint_units = units
                 blueprint_feature_sequence = feature_sequence
+                runtime_features = ([{**feature, "component": part_name.strip()} for feature in feature_sequence]
+                                    if assembly_mode == "unified" else feature_sequence)
+                drawing_threads.register(runtime_features, part_name.strip(), assembly=assembly_mode == "assembly")
                 normalized_dimensions = {
                     axis: float(dimensions[axis])
                     for axis in ("length", "width", "height")
                 }
                 blueprint_overall_dims = normalized_dimensions
+                yield ("event", {"event": "blueprint_analysis", "data": dict(func_args)})
                 dimensions_text = "×".join(
                     f"{normalized_dimensions[axis]:g}"
                     for axis in ("length", "width", "height")
@@ -5854,7 +6140,8 @@ BOM/exploded view pada pesan error atau plan versi lama BUKAN prasyarat assembly
                 )
             if t_name == "feature_delete" and geometry_tools_executed > 0:
                 target_str = str(
-                    t_args.get("name")
+                    t_args.get("features")
+                    or t_args.get("name")
                     or t_args.get("feature")
                     or t_args.get("target")
                     or ""
@@ -5993,6 +6280,11 @@ BOM/exploded view pada pesan error atau plan versi lama BUKAN prasyarat assembly
                     break
 
                 step_response = None
+                if step_args.get("sketch") == "$last_sketch":
+                    if not batch_sketch_name:
+                        batch_error = "Nama sketch terbaru belum tersedia. Gunakan hasil sketch_start/sketch_finish atau hilangkan argumen sketch untuk memakai sketch terakhir."
+                        break
+                    step_args = {**step_args, "sketch": batch_sketch_name}
                 async for item_type, item_data in execute_tool_step(step_tool, step_args):
                     if item_type == "event":
                         yield ("event", item_data)
@@ -6261,6 +6553,8 @@ BOM/exploded view pada pesan error atau plan versi lama BUKAN prasyarat assembly
         nonlocal nudge_count
         if clarification_requested:
             return ("ok", "")
+        if turn_has_images and visual_critic_terminal and not visual_critic_passed:
+            return ("abort", visual_critic_feedback or "Model belum sesuai gambar referensi setelah batas revisi visual.")
         total_plan_tasks = len(latest_plan_tasks)
         completed_plan_tasks = sum(
             1 for task in latest_plan_tasks if task.get("status") == "done"
@@ -6270,6 +6564,8 @@ BOM/exploded view pada pesan error atau plan versi lama BUKAN prasyarat assembly
         )
         has_empty_geometry = geometry_tools_executed == 0 and not (assembly_mode == "assembly" and (resume_existing_model or assembly_checks.get("asm_component_list", (0, False))[1]))
         quality_issues: list[str] = []
+        quality_issues.extend(drawing_threads.issues())
+        quality_issues.extend(drawing_dimensions.issues())
         if assembly_mode == "unified" and cad_modifications_performed:
             if last_model_body_count != 1 or last_model_info_tool_call_count <= last_model_change_tool_call_count:
                 quality_issues.append("Pilihan Tidak harus menghasilkan SATU solid body di SATU dokumen part; jalankan model_info terbaru, gunakan merge=true/body_combine add bila perlu")
@@ -6293,7 +6589,7 @@ BOM/exploded view pada pesan error atau plan versi lama BUKAN prasyarat assembly
                 last_rebuild_tool_call_count, last_model_info_tool_call_count
             ):
                 quality_issues.append("view_screenshot isometrik terbaru belum diambil setelah rebuild dan bounding box check")
-            if not visual_critic_terminal:
+            if not visual_critic_passed:
                 quality_issues.append(
                     visual_critic_feedback or "Visual Shape Critic belum membandingkan hasil 3D dengan gambar referensi"
                 )
@@ -6368,10 +6664,15 @@ BOM/exploded view pada pesan error atau plan versi lama BUKAN prasyarat assembly
             return ("abort", abort_msg)
 
         if quality_issues:
+            save_note = (
+                ". Penyimpanan hasil terbaru belum terverifikasi; coba lagi untuk melanjutkan penyimpanan assembly."
+                if assembly_mode == "assembly" and project_folder and assembly_saved_step < last_model_change_tool_call_count
+                else ". Model disimpan sebagai hasil belum tuntas; perbaiki fitur yang disebutkan lalu coba verifikasi ulang."
+            )
             abort_msg = (
                 "Model CAD belum lolos pemeriksaan kualitas otomatis: "
                 + "; ".join(quality_issues)
-                + ". Model disimpan sebagai hasil belum tuntas; perbaiki fitur yang disebutkan lalu coba verifikasi ulang."
+                + save_note
             )
             print(f"[GUARD] Auto-nudge habis dengan issue kualitas: {abort_msg}")
             return ("abort", abort_msg)
@@ -6442,6 +6743,18 @@ BOM/exploded view pada pesan error atau plan versi lama BUKAN prasyarat assembly
 
     sticky_ninerouter_model: str | None = None
     try:
+        if protected_blueprint:
+            seeded = None
+            async for kind, data in dispatch_function_call("register_blueprint_analysis", copy.deepcopy(protected_blueprint)):
+                if kind == "event":
+                    yield data
+                else:
+                    seeded = data[0]
+            if not seeded or seeded.get("is_error"):
+                turn_error = (seeded or {}).get("error", "Spesifikasi gambar belum dapat didaftarkan.")
+                yield {"event": "error", "data": {"error": turn_error, "code": "drawing_spec_invalid"}}
+                yield {"event": "done", "data": {"status": "error", "text": turn_error}}
+                return
         if latest_plan_tasks:
             yield {
                 "event": "plan_update",
@@ -6453,6 +6766,20 @@ BOM/exploded view pada pesan error atau plan versi lama BUKAN prasyarat assembly
                 break
 
             current_iter_idx = iteration
+            if iteration == 1 and protected_blueprint:
+                reference_urls = {_image_part_to_data_url(part) for part in turn_reference_image_parts}
+                reference_urls.discard(None)
+                if deepseek_messages is not None:
+                    deepseek_messages = compact_reference_messages(deepseek_messages, reference_urls)
+                reference_data = {part.inline_data.data for part in turn_reference_image_parts if part.inline_data}
+                compacted_history = []
+                for content in history:
+                    if content.role == "user" and any(part.inline_data and part.inline_data.data in reference_data for part in content.parts or []):
+                        parts = [part for part in content.parts or [] if not (part.inline_data and part.inline_data.data in reference_data)]
+                        parts.append(types.Part.from_text(text="[Gambar teknik sudah dibaca; gunakan blueprint terkunci. Referensi asli tetap dipakai pada pemeriksaan visual akhir.]"))
+                        content = types.Content(role=content.role, parts=parts)
+                    compacted_history.append(content)
+                history = compacted_history
             iterations_executed = iteration + 1
             iter_tool_outcomes: list[tuple[str, bool, str]] = []
             iter_start_geom_count = geometry_tools_executed
@@ -6996,9 +7323,14 @@ BOM/exploded view pada pesan error atau plan versi lama BUKAN prasyarat assembly
                     else ""
                 )
                 if geometry_tools_executed > 0 or cad_modifications_performed:
+                    save_status = (
+                        "Progres perakitan masih tersedia; penyimpanan assembly belum terverifikasi; "
+                        if assembly_mode == "assembly" and project_folder and assembly_saved_step < last_model_change_tool_call_count
+                        else "Progres model telah disimpan; "
+                    )
                     partial_msg = (
                         f"Batas pengaman {effective_max_iterations} iterasi tercapai setelah "
-                        f"{tools_called_count} aksi{plan_note}. Progres model telah disimpan; "
+                        f"{tools_called_count} aksi{plan_note}. {save_status}"
                         "ketik 'lanjutkan' jika masih ada detail yang ingin disempurnakan."
                     )
                     print(f"[INFO] {partial_msg}")
@@ -7051,150 +7383,41 @@ BOM/exploded view pada pesan error atau plan versi lama BUKAN prasyarat assembly
                 )
             )
         )
-        if should_autosave and not (assembly_mode == "assembly" and current_component_saved) and (assembly_mode != "unified" or (last_model_body_count == 1 and last_model_info_tool_call_count > last_model_change_tool_call_count)) and project_folder and Path(project_folder).is_dir():
-            yield {"event": "status", "data": {"text": "Memverifikasi dan menyimpan dokumen CAD aktif..."}}
+        if should_autosave and assembly_mode != "assembly" and project_folder and not (stop_event and stop_event.is_set()):
+            yield {"event": "status", "data": {"text": "Memverifikasi dan menyimpan dokumen CAD..."}}
             try:
-                # Periksa dokumen yang sedang aktif di SOLIDWORKS
-                list_res = await call_mcp_tool("doc_list")
-                active_doc_title: str | None = None
-                active_doc_path: str | None = None
-                active_doc_type: Any = None
-
-                for item in list_res.content:
-                    if hasattr(item, "text") and item.text:
-                        try:
-                            parsed_list = json.loads(item.text)
-                            active_doc = (
-                                parsed_list.get("active")
-                                or parsed_list.get("target")
-                                or parsed_list.get("activeDocument")
-                            )
-                            if isinstance(active_doc, dict):
-                                active_doc_title = (
-                                    active_doc.get("title")
-                                    or active_doc.get("name")
-                                    or active_doc.get("filename")
-                                )
-                                active_doc_path = active_doc.get(
-                                    "path",
-                                    active_doc.get("fullPath"),
-                                )
-                                active_doc_type = (
-                                    active_doc.get("type")
-                                    or active_doc.get("documentType")
-                                    or active_doc.get("document_type")
-                                    or active_doc.get("kind")
-                                )
-                            elif isinstance(active_doc, str):
-                                active_doc_title = active_doc
-
-                            docs = parsed_list.get("documents", parsed_list.get("docs", []))
-                            for doc_info in docs:
-                                if not isinstance(doc_info, dict):
-                                    continue
-                                doc_title = doc_info.get("title", doc_info.get("name", ""))
-                                if doc_title == active_doc_title:
-                                    active_doc_path = doc_info.get("path", doc_info.get("fullPath"))
-                                    active_doc_type = (
-                                        doc_info.get("type")
-                                        or doc_info.get("documentType")
-                                        or doc_info.get("document_type")
-                                        or doc_info.get("kind")
-                                        or doc_info.get("extension")
-                                        or active_doc_type
-                                    )
-                                    break
-                            if len(docs) == 1 and isinstance(docs[0], dict):
-                                only_doc = docs[0]
-                                active_doc_path = active_doc_path or only_doc.get(
-                                    "path",
-                                    only_doc.get("fullPath"),
-                                )
-                                active_doc_type = (
-                                    active_doc_type
-                                    or only_doc.get("type")
-                                    or only_doc.get("documentType")
-                                    or only_doc.get("document_type")
-                                    or only_doc.get("kind")
-                                    or only_doc.get("extension")
-                                )
-                                if not active_doc_title:
-                                    active_doc_title = only_doc.get(
-                                        "title",
-                                        only_doc.get("name"),
-                                    )
-                        except Exception:
-                            # doc_list mungkin mengembalikan teks non-JSON
-                            pass
-
-                target_dir = Path(project_folder).resolve()
-
-                user_prompt = _latest_user_prompt(history)
-                save_doc_name = doc_new_name
-                if (
-                    blueprint_part_name
-                    and not _extract_part_name_from_prompt(user_prompt)
-                ):
-                    save_doc_name = blueprint_part_name
-                document_extension = _native_document_extension(
-                    active_doc_type,
-                    active_doc_path,
-                    active_doc_title,
-                )
-                clean_name = resolve_autosave_filename(
-                    doc_new_name=save_doc_name,
-                    active_doc_title=active_doc_title,
-                    user_prompt=user_prompt,
-                    document_extension=document_extension,
-                )
-                target_file_path = target_dir / clean_name
-
-                # Jika dokumen sudah tersimpan di project_folder dengan file yang sama, inPlace
-                if active_doc_path and Path(active_doc_path).resolve() == target_file_path.resolve():
-                    print(f"[AUTOSAVE] In-place save: {target_file_path}")
-                    save_res = await call_mcp_tool("doc_save", {"mode": "inPlace"})
+                if not Path(project_folder).is_dir():
+                    raise ValueError("Folder proyek tidak tersedia.")
+                if assembly_mode == "unified" and not (last_model_body_count == 1 and last_model_info_tool_call_count > last_model_change_tool_call_count):
+                    raise ValueError("Model gabungan belum memiliki satu solid body yang terverifikasi.")
+                listing = await call_mcp_tool("doc_list")
+                if listing.is_error: raise ValueError("Daftar dokumen tidak dapat diverifikasi.")
+                payload = json.loads("\n".join(i.text for i in listing.content if getattr(i, "type", None) == "text"))
+                document = select_document(payload, model_target)
+                ref = document.get("handle") or document.get("title") or document.get("path")
+                if not ref: raise ValueError("Identitas dokumen belum tersedia.")
+                title = document.get("title") or document.get("name")
+                existing = document.get("path") or document.get("fullPath")
+                folder = Path(project_folder).resolve()
+                extension = _native_document_extension(document.get("type"), existing, title)
+                in_project = bool(existing and same_path(Path(existing).resolve().parent, folder) and Path(existing).suffix.upper() == extension)
+                if in_project:
+                    destination = Path(existing).resolve()
+                    args = {"doc": ref, "mode": "inPlace"}
                 else:
-                    # Simpan sebagai file .SLDPRT baru di folder proyek
-                    print(f"[AUTOSAVE] Save-as: {target_file_path}")
-                    save_res = await call_mcp_tool(
-                        "doc_save",
-                        {
-                            "mode": "as",
-                            "path": str(target_file_path),
-                            "overwrite": not bool(assembly_mode),
-                        },
-                    )
-
-                if not save_res.is_error:
-                    saved_part_info = {
-                        "filename": target_file_path.name,
-                        "path": str(target_file_path),
-                    }
-                    yield {
-                        "event": "autosave",
-                        "data": saved_part_info,
-                    }
-                    print(f"[AUTOSAVE] Berhasil: {target_file_path}")
-                else:
-                    # Ambil pesan error dari hasil save
-                    error_text_parts = []
-                    for item in save_res.content:
-                        t = getattr(item, "text", None)
-                        if isinstance(t, str):
-                            error_text_parts.append(t)
-                    error_msg = " ".join(error_text_parts) or "doc_save mengembalikan is_error=True"
-                    yield {
-                        "event": "autosave_error",
-                        "data": {"error": error_msg, "filename": clean_name},
-                    }
-                    print(f"[AUTOSAVE] GAGAL (is_error): {error_msg}")
-
-            except Exception as save_err:
-                print(f"[AUTOSAVE] Exception: {save_err}")
-                yield {
-                    "event": "autosave_error",
-                    "data": {"error": str(save_err)},
-                }
+                    name = blueprint_part_name or doc_new_name
+                    destination = unique_destination(folder / resolve_autosave_filename(name, title, _latest_user_prompt(history), extension))
+                    args = {"doc": ref, "mode": "as", "path": str(destination), "overwrite": False}
+                result = await call_mcp_tool("doc_save", args)
+                result_text = "\n".join(i.text for i in result.content if getattr(i, "type", None) == "text")
+                if result.is_error: raise ValueError(result_text or "Penyimpanan model gagal.")
+                saved_part_info = verify_document_save(json.loads(result_text), destination)
+                yield {"event": "autosave", "data": saved_part_info}
+            except Exception as exc:
+                document_save_error = redact_api_keys(str(exc))
+                saved_part_info = None
+                turn_error = "Model belum tersimpan: " + document_save_error
+                yield {"event": "autosave_error", "data": {"error": turn_error}}
 
         if (
             cad_modifications_performed
@@ -7215,7 +7438,7 @@ BOM/exploded view pada pesan error atau plan versi lama BUKAN prasyarat assembly
     # Finalisasi: tandai task in_progress sebagai error jika gagal, atau done jika edit CAD selesai tanpa error.
     cancelled = bool(stop_event and stop_event.is_set())
     failed = bool(turn_error or premature_empty_abort_reason or cancelled)
-    if assembly_mode == "assembly" and failed and latest_plan_tasks and all(t.get("status") == "done" for t in latest_plan_tasks):
+    if failed and latest_plan_tasks and all(t.get("status") == "done" for t in latest_plan_tasks):
         latest_plan_tasks = [dict(t) for t in latest_plan_tasks]
         latest_plan_tasks[-1]["status"] = "error"
         yield {"event": "plan_update", "data": {"tasks": latest_plan_tasks}}
@@ -7252,7 +7475,11 @@ BOM/exploded view pada pesan error atau plan versi lama BUKAN prasyarat assembly
     else:
         turn_status = "completed"
 
-    if hit_iteration_limit and turn_error:
+    if document_save_error:
+        final_text = f"Model belum tersimpan: {document_save_error}\n\nPilih Coba lagi untuk melanjutkan progres tanpa membuat ulang model."
+    elif assembly_mode == "assembly" and assembly_save_error:
+        final_text = f"{assembly_save_error}\n\nPilih Coba lagi untuk melanjutkan penyimpanan assembly tanpa membuat ulang komponen."
+    elif hit_iteration_limit and turn_error:
         final_text = f"Pemodelan CAD belum tuntas (batas {effective_max_iterations} iterasi): {turn_error}"
     elif hit_iteration_limit:
         prefix_text = "\n\n".join(accumulated_assistant_text).strip()
@@ -7286,6 +7513,8 @@ BOM/exploded view pada pesan error atau plan versi lama BUKAN prasyarat assembly
             "text": final_text,
             "tools_called": tools_called_count,
             "saved_part": saved_part_info,
+            "save_verified": bool(saved_part_info) if document_save_error or saved_part_info else None,
+            "assembly_saved": (assembly_saved_step >= last_model_change_tool_call_count) if assembly_mode == "assembly" and project_folder else None,
             "status": turn_status,
             "hit_iteration_limit": hit_iteration_limit,
             "iterations": iterations_executed,

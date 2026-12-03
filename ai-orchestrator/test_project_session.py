@@ -47,6 +47,9 @@ class ProjectSessionTests(unittest.IsolatedAsyncioTestCase):
         self.directory = self.stack.enter_context(tempfile.TemporaryDirectory())
         self.root = Path(self.directory)
         self.store = ProjectStorage(self.root / "sessions.json")
+        self.store.data["solidworks_session_id"] = "solidworks-test-1"
+        self.store.save()
+        self.stack.enter_context(patch.object(server, "get_solidworks_session_id", return_value="solidworks-test-1"))
         for name, value in (("is_busy", False), ("folder_picker_open", False), ("is_connected", True),
                             ("session", object()), ("active_turn_cancel", None)):
             self.stack.enter_context(patch.object(server.state, name, value))
@@ -76,10 +79,11 @@ class ProjectSessionTests(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(server.state.is_busy)
         model.assert_not_called()
 
-    async def test_fresh_panel_clears_destination_but_preserves_history(self):
+    async def test_new_solidworks_lifetime_clears_destination_but_preserves_history(self):
         _, chat = self.choose()
         self.store.add_message(chat["id"], role="user", text="Riwayat tetap ada")
-        response = await self.client.post("/api/session/start")
+        with patch.object(server, "get_solidworks_session_id", return_value="solidworks-test-2"):
+            response = await self.client.post("/api/session/start")
         self.assertEqual(response.status_code, 200)
         restored = ProjectStorage(self.root / "sessions.json")
         self.assertIsNone(restored.get_active_project_folder())
@@ -107,11 +111,47 @@ class ProjectSessionTests(unittest.IsolatedAsyncioTestCase):
     async def test_busy_workflow_and_open_picker_prevent_destination_changes(self):
         folder, _ = self.choose()
         for flag in ("is_busy", "folder_picker_open"):
-            with self.subTest(flag=flag), patch.object(server.state, flag, True):
+            with self.subTest(flag=flag), patch.object(server.state, flag, True), patch.object(server, "get_solidworks_session_id", return_value="solidworks-test-2"):
                 for route in ("/api/session/start", "/api/folder/pick", "/api/folder/set"):
                     result = await self.client.post(route, json={"folder": str(folder)})
                     self.assertEqual(result.status_code, 409)
                 self.assertEqual(self.store.get_active_project_folder(), str(folder.resolve()))
+
+    async def test_refresh_retains_folder_and_active_chat(self):
+        folder, chat = self.choose()
+        for _ in range(3):
+            response = await self.client.post("/api/session/start")
+            self.assertEqual(response.status_code, 200)
+            self.assertFalse(response.json()["new_solidworks_session"])
+            self.assertEqual(response.json()["active_project_folder"], str(folder.resolve()))
+        self.assertEqual(self.store.get_or_create_project(str(folder))["active_chat_id"], chat["id"])
+
+    async def test_backend_restart_in_same_host_session_keeps_selection(self):
+        folder, _ = self.choose()
+        restored = ProjectStorage(self.root / "sessions.json")
+        with patch.object(server, "storage", restored):
+            self.assertFalse(server.synchronize_solidworks_session())
+        self.assertEqual(restored.get_active_project_folder(), str(folder.resolve()))
+
+    async def test_busy_refresh_does_not_reset_or_cancel_current_work(self):
+        folder, _ = self.choose()
+        with patch.object(server.state, "is_busy", True):
+            result = await self.client.post("/api/session/start")
+        self.assertEqual(result.status_code, 200)
+        self.assertEqual(self.store.get_active_project_folder(), str(folder.resolve()))
+
+    async def test_opening_browser_without_solidworks_does_not_reset_folder(self):
+        folder, _ = self.choose()
+        with patch.object(server, "get_solidworks_session_id", return_value=None):
+            self.assertFalse(server.synchronize_solidworks_session())
+        self.assertEqual(self.store.get_active_project_folder(), str(folder.resolve()))
+
+    async def test_upgrade_seeds_host_identity_without_clearing_legacy_selection(self):
+        folder, _ = self.choose()
+        del self.store.data["solidworks_session_id"]
+        self.assertFalse(server.synchronize_solidworks_session())
+        self.assertEqual(self.store.get_active_project_folder(), str(folder.resolve()))
+        self.assertEqual(self.store.data["solidworks_session_id"], "solidworks-test-1")
 
     async def test_chat_from_another_folder_cannot_execute(self):
         _, previous = self.choose("previous")
@@ -120,6 +160,64 @@ class ProjectSessionTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(result.status_code, 409)
         self.assertEqual(self.store.get_active_project_folder(), str(folder.resolve()))
         self.assertFalse(server.state.is_busy)
+
+    async def test_assembly_confirmation_restores_drawing_outside_short_history(self):
+        _, chat = self.choose()
+        image = self.root / "uploads" / "drawing.png"
+        image.parent.mkdir()
+        image.write_bytes(b"offline-original-drawing")
+        self.store.add_message(chat["id"], role="user", text="Buat dari gambar", images=["/cache/uploads/drawing.png"])
+        for index in range(10):
+            self.store.add_message(chat["id"], role="assistant", text=f"Klarifikasi {index}")
+        chat.update(assembly_choice_pending=True, component_analysis={"components": [
+            {"name": "Crank", "quantity": 1}, {"name": "Pin", "quantity": 1}]})
+        async def fake_turn(**kwargs):
+            self.assertTrue(kwargs["has_images"], "confirmation must retain visual quality checks")
+            images = [part.inline_data.data for content in kwargs["history"] for part in content.parts or [] if part.inline_data]
+            self.assertEqual(images, [b"offline-original-drawing"])
+            yield {"event": "done", "data": {"status": "error", "text": "Offline test; no model created."}}
+        self.stack.enter_context(patch.object(server, "UPLOADS_DIR", image.parent))
+        self.stack.enter_context(patch.object(server, "execute_cad_turn", fake_turn))
+        response = await self.client.post("/api/chat/stream", data={"chat_id": chat["id"], "message": "Buat sebagai assembly.", "assembly_mode": "assembly"})
+        self.assertEqual(response.status_code, 200)
+        self.assertNotIn("event: error", response.text)
+
+    async def test_plain_drawing_answer_retains_reference_choice_and_saved_parts(self):
+        _, chat = self.choose()
+        image = self.root / "uploads" / "drawing.png"
+        image.parent.mkdir()
+        image.write_bytes(b"offline-original-drawing")
+        self.store.add_message(chat["id"], role="user", text="Buat dari gambar", images=["/cache/uploads/drawing.png"])
+        analysis = {"components": [{"name": "Crank", "quantity": 1}, {"name": "Pin", "quantity": 1}],
+                    "component_count": 2, "drawing_reading": {"status": "needs_clarification", "critical_unknowns": ["Tebal hub?"]}}
+        manifest = {"parts": [{"name": "Pin", "path": str(self.root / "Pin.SLDPRT")}]}
+        chat.update(component_analysis=analysis, assembly_mode="assembly", assembly_progress=manifest)
+        async def fake_turn(**kwargs):
+            self.assertEqual(kwargs["assembly_mode"], "assembly")
+            self.assertEqual(kwargs["assembly_progress"], manifest)
+            self.assertTrue(kwargs["has_images"])
+            yield {"event": "component_analysis", "data": analysis}
+            yield {"event": "done", "data": {"status": "waiting_user_clarification", "text": "Offline test"}}
+        self.stack.enter_context(patch.object(server, "UPLOADS_DIR", image.parent))
+        self.stack.enter_context(patch.object(server, "execute_cad_turn", fake_turn))
+        response = await self.client.post("/api/chat/stream", data={"chat_id": chat["id"], "message": "85 mm"})
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(chat["assembly_mode"], "assembly")
+        self.assertEqual(chat["assembly_progress"], manifest)
+
+    async def test_new_dimension_correction_refreshes_reading_without_losing_assembly_choice(self):
+        _, chat = self.choose()
+        chat.update(assembly_mode="assembly", component_analysis={"components": [
+            {"name": "Crank", "quantity": 1}, {"name": "Pin", "quantity": 1}],
+            "drawing_reading": {"status": "verified"}})
+        captured = []
+        async def fake_turn(**kwargs):
+            captured.append(kwargs)
+            yield {"event": "done", "data": {"status": "waiting_user_clarification", "text": "Offline test"}}
+        self.stack.enter_context(patch.object(server, "execute_cad_turn", fake_turn))
+        await self.client.post("/api/chat/stream", data={"chat_id": chat["id"], "message": "[Konfirmasi Desain]\nTebal hub: 85 mm"})
+        self.assertIsNone(captured[0]["component_analysis"])
+        self.assertEqual(captured[0]["assembly_mode"], "assembly")
 
     async def test_deleted_destination_cannot_execute(self):
         folder, chat = self.choose()
@@ -143,6 +241,35 @@ class ProjectSessionTests(unittest.IsolatedAsyncioTestCase):
         summary = next(e["data"] for e in stored["tool_events"] if e["event"] == "turn_summary")
         self.assertEqual(done["completion_feedback"], summary["completion_feedback"])
         self.assertEqual(done["completion_feedback"]["documents"], ["Bracket"])
+
+    async def test_unverified_assembly_save_does_not_keep_stale_save_badge_or_offer_followup(self):
+        folder, chat = self.choose()
+        chat.update(assembly_mode="assembly", component_analysis={"components": [
+            {"name": "Base", "quantity": 1}, {"name": "Pin", "quantity": 1}]})
+        async def fake_turn(**kwargs):
+            yield {"event": "autosave", "data": {"filename": "Earlier.SLDASM", "path": str(folder / "Earlier.SLDASM")}}
+            yield {"event": "done", "data": {"status": "completed", "text": "Assembly berhasil dan tersimpan.", "assembly_saved": False}}
+        self.stack.enter_context(patch.object(server, "execute_cad_turn", fake_turn))
+        response = await self.client.post("/api/chat/stream", data={"chat_id": chat["id"], "message": "lanjutkan"})
+        done = next(json.loads(block.split("data: ", 1)[1]) for block in response.text.replace("\r\n", "\n").split("\n\n") if block.startswith("event: done\n"))
+        self.assertEqual(done["status"], "error")
+        self.assertIsNone(done["saved_part"])
+        self.assertNotIn("Tersimpan:", done["text"])
+        self.assertNotIn("berhasil dan tersimpan", done["text"])
+        self.assertNotIn("assembly_followup", response.text)
+        self.assertFalse(chat.get("assembly_completed"))
+
+    async def test_stopping_before_assembly_save_keeps_stopped_status(self):
+        _, chat = self.choose()
+        chat.update(assembly_mode="assembly", component_analysis={"components": [
+            {"name": "Base", "quantity": 1}, {"name": "Pin", "quantity": 1}]})
+        async def fake_turn(**kwargs):
+            yield {"event": "done", "data": {"status": "stopped", "text": "Dihentikan pengguna.", "assembly_saved": False}}
+        self.stack.enter_context(patch.object(server, "execute_cad_turn", fake_turn))
+        response = await self.client.post("/api/chat/stream", data={"chat_id": chat["id"], "message": "lanjutkan"})
+        done = next(json.loads(block.split("data: ", 1)[1]) for block in response.text.replace("\r\n", "\n").split("\n\n") if block.startswith("event: done\n"))
+        self.assertEqual(done["status"], "stopped")
+        self.assertIsNone(done["saved_part"])
 
 
 if __name__ == "__main__":

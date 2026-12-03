@@ -1,3 +1,4 @@
+# Abstract requirements for development. Deploy the validated set with requirements-lock.txt.
 fastapi>=0.115.0
 uvicorn>=0.30.0
 sse-starlette>=2.1.0

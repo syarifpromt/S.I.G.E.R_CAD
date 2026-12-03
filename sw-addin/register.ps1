@@ -1,7 +1,25 @@
 param(
     [string]$AssemblyPath = (Join-Path $PSScriptRoot 'bin\Release\net48\SigerCadAddin.dll'),
-    [string]$SolidWorksApiDir = 'D:\Program Files\SOLIDWORKS\SOLIDWORKS Corp\SOLIDWORKS\api\redist'
+    [string]$SolidWorksApiDir = ''
 )
+
+if (-not $SolidWorksApiDir) {
+    $installationRoot = $env:SOLIDWORKS_DIR
+    if (-not $installationRoot) {
+        foreach ($release in @('2026', '2025', '2024', '2023')) {
+            $setupPath = "Registry::HKEY_LOCAL_MACHINE\SOFTWARE\SolidWorks\SOLIDWORKS $release\Setup"
+            $setup = Get-ItemProperty -LiteralPath $setupPath -ErrorAction SilentlyContinue
+            if ($setup -and $setup.'SolidWorks Folder') {
+                $installationRoot = $setup.'SolidWorks Folder'
+                break
+            }
+        }
+    }
+    if (-not $installationRoot) {
+        $installationRoot = Join-Path $env:ProgramFiles 'SOLIDWORKS Corp\SOLIDWORKS'
+    }
+    $SolidWorksApiDir = Join-Path $installationRoot 'api\redist'
+}
 
 $identity = [Security.Principal.WindowsIdentity]::GetCurrent()
 $principal = New-Object Security.Principal.WindowsPrincipal($identity)

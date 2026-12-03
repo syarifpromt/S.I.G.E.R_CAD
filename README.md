@@ -5,7 +5,7 @@
     <strong>Asisten Desain SOLIDWORKS Berbasis AI &amp; Platform Orkestrasi MCP</strong>
   </p>
   <p>
-    <strong>Versi 4.0.5</strong>
+    <strong>Versi 4.0.11</strong>
   </p>
   <p>
     Dibuat oleh <strong>Syarif Hidayatullah</strong> — Institut Teknologi Sumatera (ITERA)
@@ -30,7 +30,19 @@
 
 ---
 
-## Apa yang Baru di Versi 4.0.5
+## Apa yang Baru di Versi 4.0.11
+
+- **Pembacaan Gambar Sebelum CAD**: Analisis awal menggabungkan jumlah komponen, tampak/potongan, angka sumber dan blueprint. Rantai dimensi serta unit diperiksa, lalu spesifikasi dibandingkan kembali dengan gambar dalam panggilan AI terpisah. Hasil yang jelas disimpan per gambar dan langsung didaftarkan setelah konfirmasi; ukuran kritis yang belum jelas ditanyakan sebelum membuat geometri. Gambar asli tidak dikirim ulang di setiap iterasi CAD setelah iterasi pertama, tetapi tetap dipakai untuk pemeriksaan visual akhir. Lihat [alur dan bukti pengujian](docs/PEMBACAAN-GAMBAR-TEKNIK.md).
+
+- **Dimensi Setiap Komponen**: Assembly dari gambar wajib memiliki tabel ukuran tiap jenis part. Hasil `model_info` part diperiksa sebelum penyimpanan, sehingga bounding box assembly tidak menggantikan pemeriksaan komponen. Ketidaksesuaian dimensi menghalangi penyelesaian. Pemeriksaan ini membandingkan envelope dengan spesifikasi yang dideklarasikan AI; bukan pengesahan seluruh ukuran lokal atau kebenaran pembacaan gambar.
+
+- **Pemeriksaan Gambar dan Ulir**: Konfirmasi assembly mempertahankan gambar untuk pemeriksaan visual akhir. Ketidaksesuaian visual tetap menggagalkan status selesai setelah batas revisi; ulir fisik yang dideklarasikan diperiksa terhadap eksekusi `feature_thread` pada komponen, pitch dan panjang yang tepat. Batch mendukung `sketch:"$last_sketch"`. Lihat [inspeksi crank dan batas verifikasi](docs/INSPEKSI-CRANK-2026-12-03.md).
+
+- **Refresh Mempertahankan Proyek**: Folder dan chat aktif tetap tersedia saat panel di-refresh atau backend dimulai ulang dalam sesi SOLIDWORKS yang sama. Folder baru dikosongkan ketika SOLIDWORKS dibuka sebagai proses baru; riwayat proyek tetap tersimpan.
+
+- **Perbaikan 13 Temuan Audit**: Akses cache dibatasi, riwayat memiliki backup/pemulihan, tool baca tidak memicu autosave, part/drawing disimpan tanpa menimpa desain lain, dan kegagalan simpan menghalangi status selesai. Parser streaming, validasi unggahan, isolasi 9Router, Host API, startup add-in dan CI juga diperketat. Lihat [status perbaikan audit](docs/AUDIT-FIXES-2026-12-03.md).
+
+- **Autosave Assembly Terverifikasi**: Setelah pemeriksaan lulus, file `.SLDASM` otomatis disimpan di folder proyek dengan nama assembly yang ditentukan AI. Penyimpanan mengikat dokumen assembly yang benar dan memeriksa keberadaan file yang tidak kosong sebelum task terakhir selesai. File proyek diperbarui di tempat; benturan nama dengan file lain memakai akhiran angka. Jika simpan gagal, gunakan **Coba lagi** untuk melanjutkan progres tanpa membuat ulang komponen.
 
 - **Ekspansi Katalog ke 165 Tool SOLIDWORKS MCP**: Penambahan dukungan inspeksi dependensi dokumen (`DependencyService` / `doc_dependencies`) dan *rename* konfigurasi/properti (`PropertiesService.Rename`).
 - **Alur Kerja &amp; Verifikasi Assembly Lengkap** (`assembly_workflow.py`, `assembly_verification.py`): Deteksi komponen tersimpan, konfirmasi *workflow* assembly, serta opsi lanjutan BOM (`asm_bom`) dan *exploded view* (`asm_explode`).
@@ -101,6 +113,8 @@ Copy-Item .env.example .env
 
 Edit `ai-orchestrator/.env` dan isi minimal satu provider (misalnya `NINEROUTER_API_KEY`, `DEEPSEEK_API_KEY`, atau `SANDBASE_API_KEY`).
 
+Konfigurasi combo 9Router dipertahankan secara default. `SIGER_MANAGE_ROUTER_CONFIG=true` mengizinkan pemeliharaan combo `SIGER_CAD` saja; combo `auto` dan combo berbayar milik pengguna tidak diubah.
+
 > **Catatan:** Jangan pernah melakukan commit file `.env` ke Git. File ini sudah dikecualikan di `.gitignore`.
 
 ### 2. Setup AI Orchestrator
@@ -109,7 +123,8 @@ Edit `ai-orchestrator/.env` dan isi minimal satu provider (misalnya `NINEROUTER_
 cd ai-orchestrator
 python -m venv .venv
 .\.venv\Scripts\Activate.ps1
-pip install -r requirements.txt
+pip install -r requirements-lock.txt
+pip check
 ```
 
 ### 3. Build CAD Engine &amp; Add-in SOLIDWORKS
@@ -121,7 +136,7 @@ cd cad-engine
 dotnet build SolidWorksMcp.slnx -c Release
 ```
 
-Build Add-in Task Pane SOLIDWORKS (tambahkan `-p:SolidWorksApiDir=...` jika lokasi instalasi SOLIDWORKS berbeda):
+Build Add-in Task Pane SOLIDWORKS (lokasi interop dideteksi dari registry; `SOLIDWORKS_DIR` atau `-p:SolidWorksApiDir=...` dapat digunakan sebagai override):
 
 ```powershell
 cd ..\sw-addin
@@ -156,6 +171,12 @@ Lalu buka `http://127.0.0.1:8765`.
 ---
 
 ## Pengujian (Testing)
+
+CI berada di `.github/workflows/ci.yml` pada root proyek. Pemeriksaan offline mencakup suite Python, DOM/streaming, dan unit C#. Uji UI menggunakan `npm ci` lalu `npm test` dari `ai-orchestrator`.
+
+Unggahan dibatasi maksimal enam PNG/JPEG/WebP, 12 MB per gambar, 24 megapiksel, dan 80 MB per request. API hanya menerima Host localhost/127.0.0.1. Jika riwayat rusak, versi backup valid dipulihkan dengan salinan file rusak tetap dipertahankan; tanpa backup valid, startup dihentikan agar riwayat asli tidak tertimpa.
+
+Add-in memakai backend yang sudah berjalan hanya setelah memverifikasi identitas SIGER CAD dan root proyek. Konflik port dengan aplikasi lain ditampilkan tanpa menghentikan proses tersebut. Untuk lokasi add-in khusus di luar struktur build repository, `SIGER_CAD_ROOT` dapat menunjuk root proyek.
 
 Menjalankan test orkestrator &amp; parser SSE (Python):
 

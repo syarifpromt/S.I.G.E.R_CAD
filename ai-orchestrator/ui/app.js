@@ -299,7 +299,7 @@
   async function initializeProjectSession() {
     try {
       const res = await fetch("/api/session/start", { method: "POST" });
-      // An active turn keeps its destination even if the panel is reloaded.
+      // Idempotent handshake: only a new SOLIDWORKS process lifetime resets the destination.
       if (!res.ok && res.status !== 409) throw new Error("Gagal memulai sesi proyek.");
       await fetchAppState();
       state.projectSessionReady = true;
@@ -450,7 +450,11 @@
       renderChatSessions();
 
       // Pilih chat aktif jika ada (atau muat ulang jika proses backend baru selesai)
-      const targetChatId = data.active_chat_id || (state.chats.length > 0 ? state.chats[0].id : null);
+      const rememberedChatId = state.activeProjectFolder
+        ? localStorage.getItem(`siger_active_chat:${state.activeProjectFolder}`) : null;
+      const validChatId = (id) => id && state.chats.some((chat) => chat.id === id);
+      const targetChatId = [state.activeChatId, rememberedChatId, data.active_chat_id]
+        .find(validChatId) || (state.chats.length > 0 ? state.chats[0].id : null);
       if (!state.pendingFreshChatAfterDelete) {
         if (targetChatId && targetChatId !== state.activeChatId) {
           loadChatDetail(targetChatId);
@@ -514,6 +518,7 @@
 
       closeSidebar();
       state.activeChatId = newChat.id;
+      localStorage.setItem(`siger_active_chat:${state.activeProjectFolder}`, newChat.id);
       state.pendingDeletedChatId = null;
       state.pendingFreshChatAfterDelete = false;
       state.chats = [newChat, ...state.chats.filter((chat) => chat.id !== newChat.id)];
@@ -536,6 +541,7 @@
       if (!res.ok) throw new Error("Chat tidak ditemukan");
       const chat = await res.json();
       if (requestedFolder !== state.activeProjectFolder || state.activeChatId !== chatId) return;
+      localStorage.setItem(`siger_active_chat:${requestedFolder}`, chatId);
 
       // Pertahankan pilihan bar geser dari localStorage setelah restart SOLIDWORKS;
       // hanya pakai tier chat bila localStorage belum pernah menyimpan pilihan level.
@@ -1416,44 +1422,21 @@
       requestAccepted = true;
       const reader = response.body.getReader();
       const decoder = new TextDecoder("utf-8");
-      let buffer = "";
-
+      let receivedTerminal = false;
+      const parser = createSseParser((eventType, eventData) => {
+        const parsed = JSON.parse(eventData);
+        if (eventType === "done") receivedTerminal = true;
+        handleStreamEvent(eventType, parsed, assistantContent, assistantRow);
+      });
       while (true) {
         const { value, done } = await reader.read();
-        if (done) break;
-
-        buffer += decoder.decode(value, { stream: true });
-
-        // ===== FIX: Normalize \r\n to \n before splitting =====
-        buffer = buffer.replace(/\r\n/g, "\n").replace(/\r/g, "\n");
-
-        const blocks = buffer.split("\n\n");
-        buffer = blocks.pop() || "";
-
-        for (const block of blocks) {
-          if (!block.trim()) continue;
-          let eventType = "message";
-          let eventData = "";
-
-          for (const line of block.split("\n")) {
-            const trimmedLine = line.trim();
-            if (trimmedLine.startsWith("event:")) {
-              eventType = trimmedLine.substring(6).trim();
-            } else if (trimmedLine.startsWith("data:")) {
-              eventData = trimmedLine.substring(5).trim();
-            }
-          }
-
-          if (eventData) {
-            try {
-              const parsed = JSON.parse(eventData);
-              handleStreamEvent(eventType, parsed, assistantContent, assistantRow);
-            } catch (pErr) {
-              console.warn("[SSE parse skip]", pErr.message, eventData.substring(0, 80));
-            }
-          }
+        if (done) {
+          parser.push(decoder.decode(), true);
+          break;
         }
+        parser.push(decoder.decode(value, { stream: true }));
       }
+      if (!receivedTerminal) throw new Error("Koneksi terputus sebelum hasil akhir diterima. Periksa progres dan coba lagi.");
     } catch (err) {
       if (err.name === "AbortError") {
         state.turnWasStopped = true;
@@ -1708,7 +1691,9 @@
       addLiveStepperItem("autosave",
         `<span class="task-status-icon">✓</span> <span>Tersimpan: ${escapeHtml(data.filename || data.path || "")}</span>`
       );
-      updateLiveStepperStatus("Part tersimpan; memfinalisasi ringkasan...");
+      updateLiveStepperStatus(/\.sldasm$/i.test(data.filename || data.path || "")
+        ? "Assembly tersimpan; memfinalisasi ringkasan..."
+        : "Model tersimpan; memfinalisasi ringkasan...");
 
     } else if (eventType === "autosave_error") {
       addLiveStepperItem("error",
@@ -2990,6 +2975,37 @@
     requestAnimationFrame(() => {
       el.chatMessages.scrollTop = el.chatMessages.scrollHeight;
     });
+  }
+
+  function createSseParser(onEvent) {
+    let buffer = "", eventType = "message", data = [];
+    const line = (value) => {
+      if (value === "") {
+        if (data.length) onEvent(eventType, data.join("\n"));
+        eventType = "message"; data = [];
+      } else if (!value.startsWith(":")) {
+        const colon = value.indexOf(":");
+        const field = colon < 0 ? value : value.slice(0, colon);
+        let content = colon < 0 ? "" : value.slice(colon + 1);
+        if (content.startsWith(" ")) content = content.slice(1);
+        if (field === "event") eventType = content;
+        if (field === "data") data.push(content);
+      }
+    };
+    return { push(chunk, eof = false) {
+      buffer += chunk;
+      while (true) {
+        const match = /[\r\n]/.exec(buffer);
+        if (!match) break;
+        const at = match.index;
+        if (buffer[at] === "\r" && at === buffer.length - 1 && !eof) break;
+        const width = buffer[at] === "\r" && buffer[at + 1] === "\n" ? 2 : 1;
+        const value = buffer.slice(0, at);
+        buffer = buffer.slice(at + width);
+        line(value);
+      }
+      // An event without its blank-line terminator is incomplete at EOF.
+    }};
   }
 
   function escapeHtml(str) {

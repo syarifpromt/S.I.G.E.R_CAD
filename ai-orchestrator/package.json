@@ -1,0 +1,6 @@
+{
+  "name": "siger-cad-ui-tests",
+  "private": true,
+  "scripts": {"test": "node --check ui/app.js && node tests/ui-project-flow.cjs && node tests/ui-stream.cjs"},
+  "devDependencies": {"linkedom": "0.18.12"}
+}

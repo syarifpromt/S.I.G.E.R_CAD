@@ -37,7 +37,7 @@ class AssemblyWorkflowTests(unittest.IsolatedAsyncioTestCase):
         captured = {}
         async def complete(**kwargs):
             captured.update(kwargs)
-            report = {"summary": "Dua komponen", "components": [{"name": "Body", "quantity": 1}, {"name": "Lid", "quantity": 1}]}
+            report = {"summary": "Dua komponen", "components": [{"name": "Body", "quantity": 1}, {"name": "Lid", "quantity": 1}], "image_kind": "photo", "drawing_reading": None}
             call = SimpleNamespace(function=SimpleNamespace(name="analyze_model_components", arguments=json.dumps(report)))
             return SimpleNamespace(choices=[SimpleNamespace(message=SimpleNamespace(tool_calls=[call]))]), "test", 0
         data = io.BytesIO()
@@ -69,6 +69,7 @@ class AssemblyWorkflowTests(unittest.IsolatedAsyncioTestCase):
     async def test_image_is_analyzed_before_cad_without_any_assembly_keyword(self):
         session, events = await self.run_turn(prompt="buat seperti gambar", image=True,
             require_component_analysis=True, analysis_calls=[function_call("analyze_model_components", {
+                "image_kind": "photo", "drawing_reading": None,
                 "summary": "Badan dan tutup terlihat pada gambar", "components": [
                     {"name": "Badan", "quantity": 1}, {"name": "Tutup", "quantity": 1}],
             })])

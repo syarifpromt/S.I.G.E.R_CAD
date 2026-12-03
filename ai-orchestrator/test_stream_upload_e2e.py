@@ -105,7 +105,7 @@ class StreamImageUploadE2ETests(unittest.IsolatedAsyncioTestCase):
 
             async with httpx.AsyncClient(
                 transport=httpx.ASGITransport(app=server.app),
-                base_url="http://test",
+                base_url="http://127.0.0.1:8765",
             ) as client:
                 response = await client.post(
                     "/api/chat/stream",
@@ -170,7 +170,7 @@ class StreamImageUploadE2ETests(unittest.IsolatedAsyncioTestCase):
         with tempfile.TemporaryDirectory() as upload_dir:
             response, _, _ = await self.request_stream(
                 {"chat_id": "chat-e2e", "message": "buat model"},
-                ("drawing.png", b"\x89PNG\r\n\x1a\n", "image/png"),
+                ("drawing.png", make_large_blueprint_png(), "image/png"),
                 broken_events({}),
                 upload_dir,
             )

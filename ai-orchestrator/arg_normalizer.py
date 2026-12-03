@@ -136,6 +136,18 @@ def _clean_strict_mcp_args(
 
     working = dict(func_args)
     normalized_tool = (tool_name or "").strip().lower()
+    if normalized_tool == "feature_thread" and isinstance(working.get("size"), str):
+        working["size"] = working["size"].replace("×", "x")
+
+    if normalized_tool == "asm_insert" and isinstance(working.get("rotation"), dict):
+        rotation = dict(working["rotation"])
+        if rotation.get("angleDeg") == 0:
+            # Strict-mode fillers sometimes send axis=null and an unsupported
+            # pivot for a zero-angle rotation; the complete transform is a no-op.
+            working.pop("rotation")
+        elif rotation.get("pointMm") == [0, 0, 0]:
+            rotation.pop("pointMm")  # asm_insert already rotates about its origin.
+            working["rotation"] = rotation
 
     if normalized_tool == "sketch_start":
         if "on" not in working or working.get("on") in (None, "", {}):

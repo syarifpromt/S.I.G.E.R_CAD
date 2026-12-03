@@ -286,7 +286,8 @@ public sealed partial class MoldingService
             PartingEdges = prep.Edges,
             PartingLevelMm = Units.Mm(prep.Level),
             Block = BoxMm.FromMeters(Enumerable.Range(0, 6).Select(i =>
-                i % 3 == axis ? (i < 3 ? prep.Level - reach : prep.Level + reach) : (i < 3 ? b[i] - margin : b[i] + margin)).ToArray()),
+                i % 3 == axis ? (i < 3 ? prep.Level - reach : prep.Level + reach) : (i < 3 ? b[i] - margin : b[i] + margin)).ToArray())
+                ?? throw new SwException(ErrorCodes.VerifyFailed, "Mold block bounds are invalid."),
             UndraftedFaces = prep.Undrafted,
             Checks = checks,
         };

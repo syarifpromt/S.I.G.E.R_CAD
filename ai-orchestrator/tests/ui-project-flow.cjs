@@ -12,6 +12,8 @@ Object.defineProperty(window.HTMLSelectElement.prototype, 'value', {
   set(value) { this.__value = value; },
 });
 let selectedFolder = 'C:/previous-project';
+let freshHost = true;
+const preferences = new Map();
 let pickerSelection = null;
 let pickerWait = Promise.resolve();
 let pickCalls = 0;
@@ -20,25 +22,30 @@ const feedback = {title:'Yang telah dikerjakan', documents:['Bracket <script>'],
   items:['Membulatkan tepi model.'], saved_path:'C:/chosen/Bracket.SLDPRT'};
 const json = data => new Response(JSON.stringify(data), {headers:{'Content-Type':'application/json'}});
 const context = vm.createContext({window, document:window.document,
-  localStorage:{getItem:()=>null,setItem:()=>{}}, console, setTimeout, clearTimeout, setInterval, clearInterval,
+  localStorage:{getItem:key=>preferences.get(key) ?? null,setItem:(key,value)=>preferences.set(key,value)}, console, setTimeout, clearTimeout, setInterval, clearInterval,
   requestAnimationFrame: callback=>callback(), FormData, URL, AbortController, TextDecoder, TextEncoder,
   fetch:async (url, options) => {
     requests.push(url);
-    if (url === '/api/session/start') { selectedFolder = null; return json({active_project_folder:null}); }
+    if (url === '/api/session/start') {
+      const reset = freshHost;
+      if (reset) selectedFolder = null;
+      freshHost = false;
+      return json({active_project_folder:selectedFolder,new_solidworks_session:reset});
+    }
     if (url === '/api/folder/pick') { pickCalls++; await pickerWait; if(pickerSelection) selectedFolder = pickerSelection; return json({}); }
     if (url === '/api/chat/stream') {
       return new Response(`event: done\ndata: ${JSON.stringify({status:'completed', text:'Model selesai.', completion_feedback:feedback})}\n\n`);
     }
-    if (url === '/api/chats/review') return json({id:'review', messages:[]});
+    if (url === '/api/chats/review' || url === '/api/chats/older') return json({id:url.split('/').pop(), messages:[]});
     if (url === '/api/state') return json({active_project_folder:selectedFolder, active_project_name:'Chosen',
       active_chat_id:selectedFolder ? 'review':null, is_busy:false,
-      chats:selectedFolder ? [{id:'review',title:'Desain'}]:[], sldprt_files:[]});
+      chats:selectedFolder ? [{id:'review',title:'Desain'},{id:'older',title:'Sebelumnya'}]:[], sldprt_files:[]});
     throw new Error(`Unexpected request: ${url}`);
   },
 });
 let source = fs.readFileSync(path.join(root, 'ui/app.js'), 'utf8');
 source = source.slice(0, source.indexOf('  // Start app on DOM ready')) +
-  'window.review={state,el,initializeProjectSession,setupEventListeners,sendMessage,renderMessages,updateSendStopButton};})();';
+  'window.review={state,el,initializeProjectSession,loadChatDetail,setupEventListeners,sendMessage,renderMessages,updateSendStopButton};})();';
 vm.runInContext(source, context);
 const r = window.review;
 const settle = () => new Promise(resolve => setTimeout(resolve, 20));
@@ -77,6 +84,15 @@ const event = (type, extras={}) => Object.assign(new window.Event(type, {bubbles
   assert.equal(r.el.chatInput.readOnly, false);
   assert(r.el.btnFolderPill.title.includes('C:/chosen'));
   assert(r.el.btnFolderPill.classList.contains('has-folder'));
+  await r.loadChatDetail('older');
+  const pickerCallsBeforeRefresh = pickCalls;
+  r.state.activeChatId = null;
+  await r.initializeProjectSession();
+  await settle();
+  assert.equal(r.state.activeProjectFolder, 'C:/chosen', 'panel refresh keeps selected folder');
+  assert.equal(r.state.activeChatId, 'older', 'panel refresh restores the selected history chat');
+  assert.equal(pickCalls, pickerCallsBeforeRefresh, 'refresh does not reopen folder picker');
+  assert(!requests.includes('/api/chats'), 'refresh does not create a chat');
   r.el.chatInput.value = 'Buat bracket';
   assert.equal(await r.sendMessage(), true);
   assert.equal(window.document.querySelectorAll('.completion-feedback').length, 1);
@@ -94,5 +110,5 @@ const event = (type, extras={}) => Object.assign(new window.Event(type, {bubbles
   const sentBefore = requests.filter(url=>url === '/api/chat/stream').length;
   assert.equal(await r.sendMessage(), false);
   assert.equal(requests.filter(url=>url === '/api/chat/stream').length, sentBefore);
-  console.log('PASS: fresh session, icon placement, mandatory folder, cancellation, single dialog, typing unlock, no implicit chat/stream, live/history feedback, escaped text.');
+  console.log('PASS: new host reset, refresh preserves folder/chat, icon placement, mandatory folder, cancellation, single dialog, typing unlock, no implicit chat/stream, live/history feedback, escaped text.');
 })().catch(error=>{console.error(error);process.exit(1);});

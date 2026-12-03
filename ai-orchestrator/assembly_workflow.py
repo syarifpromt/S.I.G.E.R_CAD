@@ -1,6 +1,7 @@
 """Assembly consent and tool policy, shared by the API and CAD agent."""
 import re
 import ntpath
+import copy
 
 ASSEMBLY_MODES = {"unified", "assembly"}
 
@@ -81,8 +82,12 @@ def normalize_component_analysis(value: dict) -> dict:
         components.append({"name": name.strip(), "quantity": quantity})
     if not components:
         raise ValueError("Analisis harus memuat minimal satu komponen.")
-    return {"summary": str(value.get("summary") or ""), "components": components,
-            "component_count": sum(c["quantity"] for c in components)}
+    result = {"summary": str(value.get("summary") or ""), "components": components,
+              "component_count": sum(c["quantity"] for c in components)}
+    for key in ("image_kind", "drawing_reading", "drawing_source"):
+        if key in value:
+            result[key] = copy.deepcopy(value[key])
+    return result
 
 
 def assembly_choice(analysis: dict | None = None) -> dict:
@@ -170,6 +175,9 @@ S.I.G.E.R. CAD v4 — MULTI-KOMPONEN DAN ASSEMBLY:
   dalam rongga; inspeksi face_list dan gunakan face/datum yang benar. Komponen solder/rigid boleh
   memakai lock mate setelah posisi yang benar diperiksa; mekanisme bergerak tetap memiliki DOF sesuai tujuan.
 - Permintaan assembly biasa CUKUP sampai perakitan, mate, pemeriksaan benturan, screenshot dan penyimpanan .SLDASM.
+  Tentukan nama assembly yang deskriptif sesuai model lewat doc_new {type:"assembly",name:...}.
+  Orchestrator otomatis menyimpan dan memverifikasi file .SLDASM di folder proyek setelah pemeriksaan lulus.
+  Task assembly baru boleh selesai setelah penyimpanan tersebut terverifikasi; simpan part satu per satu seperti biasa.
   DILARANG membuat BOM atau exploded view pada tahap ini. Sistem menawarkan pilihan lanjutan SETELAH assembly selesai.
   Jangan masukkan BOM/exploded view ke task plan assembly utama dan jangan menanyakan pilihan lanjutan sendiri.
 - Hanya jika PROSES LANJUTAN PENGGUNA tersedia, jalankan tambahan yang dipilih pada assembly yang SUDAH JADI.

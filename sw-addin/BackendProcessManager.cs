@@ -9,6 +9,7 @@ using System.Runtime.InteropServices;
 using System.Text.RegularExpressions;
 using System.Threading;
 using System.Threading.Tasks;
+using System.Web.Script.Serialization;
 
 namespace SigerCadAddin
 {
@@ -25,6 +26,8 @@ namespace SigerCadAddin
         private static IntPtr _jobHandle = IntPtr.Zero;
         private static Task? _startupTask;
         private static CancellationTokenSource? _startupCancellation;
+        private static bool _reusedBackend;
+        internal static string? LastStartupError { get; private set; }
 
         static BackendProcessManager()
         {
@@ -69,6 +72,7 @@ namespace SigerCadAddin
                 cancellation = _startupCancellation;
                 _startupCancellation = null;
                 _startupTask = null;
+                _reusedBackend = false;
                 process = _ownedProcess;
                 _ownedProcess = null;
                 jobHandle = _jobHandle;
@@ -209,6 +213,17 @@ namespace SigerCadAddin
         {
             try
             {
+                LastStartupError = null;
+                lock (Gate)
+                {
+                    if (_ownedProcess != null && !_ownedProcess.HasExited) return;
+                }
+                _reusedBackend = false;
+                if (await TryReuseBackendAsync(cancellationToken).ConfigureAwait(false))
+                {
+                    _reusedBackend = true;
+                    return;
+                }
                 await CleanupOrphanBackendOnStartupAsync(cancellationToken).ConfigureAwait(false);
 
                 cancellationToken.ThrowIfCancellationRequested();
@@ -224,50 +239,42 @@ namespace SigerCadAddin
             }
             catch (Exception ex)
             {
+                LastStartupError = ex.Message;
                 Log("Backend startup failed: " + ex);
                 SigerAddin.LogStage("Backend startup failed: " + ex);
             }
         }
 
+        private static string RepositoryRoot()
+        {
+            string configured = Environment.GetEnvironmentVariable("SIGER_CAD_ROOT");
+            if (!string.IsNullOrWhiteSpace(configured)) return Path.GetFullPath(configured);
+            string directory = Path.GetDirectoryName(typeof(BackendProcessManager).Assembly.Location) ?? AppDomain.CurrentDomain.BaseDirectory;
+            return Path.GetFullPath(Path.Combine(directory, "..", "..", "..", ".."));
+        }
+
+        private static async Task<bool> TryReuseBackendAsync(CancellationToken cancellationToken)
+        {
+            if (!IsLocalPortListening(BackendPort)) return false;
+            try
+            {
+                using (var response = await HttpClient.GetAsync(StateUrl, cancellationToken).ConfigureAwait(false))
+                {
+                    if (!response.IsSuccessStatusCode) return false;
+                    var data = new JavaScriptSerializer().Deserialize<Dictionary<string, object>>(await response.Content.ReadAsStringAsync().ConfigureAwait(false));
+                    return data.TryGetValue("app_id", out var id) && string.Equals(id as string, "siger-cad", StringComparison.Ordinal)
+                        && data.TryGetValue("repository_root", out var root)
+                        && string.Equals(root as string, RepositoryRoot(), StringComparison.OrdinalIgnoreCase);
+                }
+            }
+            catch (Exception) { return false; }
+        }
+
         private static async Task CleanupOrphanBackendOnStartupAsync(CancellationToken cancellationToken)
         {
-            bool portBusy = await IsBackendOrPortOccupiedAsync(cancellationToken).ConfigureAwait(false);
-            if (!portBusy)
+            if (await IsBackendOrPortOccupiedAsync(cancellationToken).ConfigureAwait(false))
             {
-                return;
-            }
-
-            Log("Existing/orphan process detected on port " + BackendPort + "; requesting graceful shutdown at " + ShutdownUrl);
-            SigerAddin.LogStage("Orphan backend detected on port " + BackendPort + "; stopping previous session before startup.");
-
-            await RequestGracefulShutdownAsync(TimeSpan.FromMilliseconds(1200), cancellationToken).ConfigureAwait(false);
-            if (await WaitUntilPortFreeAsync(TimeSpan.FromSeconds(3), cancellationToken).ConfigureAwait(false))
-            {
-                Log("Previous backend exited cleanly and released port " + BackendPort + ".");
-                return;
-            }
-
-            // Fallback: terminate stale Python/MCP process trees holding port 8765.
-            foreach (int pid in FindListeningPidsForPort(BackendPort))
-            {
-                if (IsKillableOrphanBackendProcess(pid))
-                {
-                    Log("Force-terminating orphan backend process tree PID " + pid + " on port " + BackendPort + ".");
-                    KillProcessTreeWithTaskkill(pid);
-                }
-                else
-                {
-                    Log("Port " + BackendPort + " is held by non-Python PID " + pid + "; leaving it untouched.");
-                }
-            }
-
-            if (await WaitUntilPortFreeAsync(TimeSpan.FromSeconds(2), cancellationToken).ConfigureAwait(false))
-            {
-                Log("Port " + BackendPort + " released after orphan termination.");
-            }
-            else
-            {
-                Log("Warning: port " + BackendPort + " may still be occupied before starting new backend.");
+                throw new InvalidOperationException("Port 8765 sedang digunakan. Tutup backend SIGER CAD sebelumnya atau ubah port aplikasi lain; proses yang tidak dimiliki add-in tidak akan dihentikan.");
             }
         }
 
@@ -376,65 +383,6 @@ namespace SigerCadAddin
             }
         }
 
-        private static IReadOnlyList<int> FindListeningPidsForPort(int port)
-        {
-            var pids = new List<int>();
-            try
-            {
-                var startInfo = new ProcessStartInfo
-                {
-                    FileName = "netstat",
-                    Arguments = "-ano -p TCP",
-                    UseShellExecute = false,
-                    CreateNoWindow = true,
-                    RedirectStandardOutput = true,
-                    RedirectStandardError = true
-                };
-                using (Process? netstat = Process.Start(startInfo))
-                {
-                    if (netstat == null)
-                    {
-                        return pids;
-                    }
-
-                    string output = netstat.StandardOutput.ReadToEnd();
-                    netstat.WaitForExit(2000);
-                    string pattern = @"^\s*TCP\s+(?:127\.0\.0\.1|0\.0\.0\.0|\[::1?\]):" + port + @"\s+\S+\s+LISTENING\s+(\d+)\s*$";
-                    foreach (Match match in Regex.Matches(output, pattern, RegexOptions.Multiline | RegexOptions.IgnoreCase))
-                    {
-                        if (int.TryParse(match.Groups[1].Value, out int pid) && pid > 0 && !pids.Contains(pid))
-                        {
-                            pids.Add(pid);
-                        }
-                    }
-                }
-            }
-            catch (Exception ex)
-            {
-                Log("Failed to inspect listening PIDs on port " + port + ": " + ex.Message);
-            }
-
-            return pids;
-        }
-
-        private static bool IsKillableOrphanBackendProcess(int pid)
-        {
-            try
-            {
-                using (Process proc = Process.GetProcessById(pid))
-                {
-                    string name = proc.ProcessName;
-                    return name.StartsWith("python", StringComparison.OrdinalIgnoreCase)
-                        || string.Equals(name, "uvicorn", StringComparison.OrdinalIgnoreCase)
-                        || string.Equals(name, "solidworks-mcp", StringComparison.OrdinalIgnoreCase);
-                }
-            }
-            catch (Exception)
-            {
-                return false;
-            }
-        }
-
         private static void KillProcessTreeWithTaskkill(int pid)
         {
             if (pid <= 0)
@@ -468,7 +416,7 @@ namespace SigerCadAddin
         {
             string outputDirectory = Path.GetDirectoryName(typeof(BackendProcessManager).Assembly.Location)
                 ?? AppDomain.CurrentDomain.BaseDirectory;
-            string repositoryRoot = Path.GetFullPath(Path.Combine(outputDirectory, "..", "..", "..", ".."));
+            string repositoryRoot = RepositoryRoot();
             string backendDirectory = Path.Combine(repositoryRoot, "ai-orchestrator");
             string pythonPath = Path.Combine(backendDirectory, ".venv", "Scripts", "python.exe");
             string serverPath = Path.Combine(backendDirectory, "server.py");
@@ -569,6 +517,16 @@ namespace SigerCadAddin
             var stopwatch = Stopwatch.StartNew();
             while (stopwatch.Elapsed < timeout && !cancellationToken.IsCancellationRequested)
             {
+                if (LastStartupError != null) return false;
+                if (_reusedBackend) return await TryReuseBackendAsync(cancellationToken).ConfigureAwait(false);
+                lock (Gate)
+                {
+                    if (_ownedProcess != null && _ownedProcess.HasExited)
+                    {
+                        LastStartupError = "Backend berhenti saat startup. Periksa log SIGER CAD; riwayat yang rusak tidak akan ditimpa otomatis.";
+                        return false;
+                    }
+                }
                 try
                 {
                     using (HttpResponseMessage response = await HttpClient.GetAsync(StateUrl, cancellationToken).ConfigureAwait(false))

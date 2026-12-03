@@ -2,6 +2,7 @@ import json
 import os
 import time
 import uuid
+import shutil
 from pathlib import Path
 from typing import Any
 
@@ -12,6 +13,10 @@ CACHE_DIR = BASE_DIR / ".cache"
 SCREENSHOTS_DIR = CACHE_DIR / "screenshots"
 UPLOADS_DIR = CACHE_DIR / "uploads"
 MAX_CHAT_MEMO_CHARS = 1500
+
+
+class StorageRecoveryError(RuntimeError):
+    """The original history must be preserved until a valid backup is available."""
 
 
 class ProjectStorage:
@@ -31,6 +36,7 @@ class ProjectStorage:
         if not self.sessions_path.exists():
             default_data = {
                 "active_project_folder": None,
+                "solidworks_session_id": None,
                 "projects": {},
             }
             self._save_raw(default_data)
@@ -38,19 +44,52 @@ class ProjectStorage:
 
         try:
             with open(self.sessions_path, "r", encoding="utf-8") as f:
-                return json.load(f)
-        except Exception:
-            default_data = {
-                "active_project_folder": None,
-                "projects": {},
-            }
-            return default_data
+                return self._validate(json.load(f))
+        except (OSError, ValueError, TypeError) as exc:
+            backup = self.sessions_path.with_suffix(".json.bak")
+            try:
+                recovered = self._validate(json.loads(backup.read_text(encoding="utf-8")))
+            except (OSError, ValueError, TypeError) as backup_error:
+                raise StorageRecoveryError(
+                    f"Riwayat tidak dapat dibaca: {self.sessions_path}. File asli dipertahankan; pulihkan backup yang valid sebelum memulai kembali."
+                ) from backup_error
+            quarantine = self.sessions_path.with_name(f"{self.sessions_path.name}.corrupt-{uuid.uuid4().hex}")
+            shutil.copy2(self.sessions_path, quarantine)
+            self._save_raw(recovered)
+            return recovered
+
+    @staticmethod
+    def _validate(data: Any) -> dict[str, Any]:
+        if not isinstance(data, dict) or not isinstance(data.get("projects"), dict):
+            raise ValueError("Skema riwayat tidak valid.")
+        if data.get("active_project_folder") is not None and not isinstance(data["active_project_folder"], str):
+            raise ValueError("Folder riwayat tidak valid.")
+        for project in data["projects"].values():
+            if not isinstance(project, dict) or not isinstance(project.get("chats", []), list):
+                raise ValueError("Skema proyek tidak valid.")
+            for chat in project.get("chats", []):
+                if not isinstance(chat, dict) or not isinstance(chat.get("messages", []), list):
+                    raise ValueError("Skema chat tidak valid.")
+        return data
 
     def _save_raw(self, data: dict[str, Any]) -> None:
         self.sessions_path.parent.mkdir(parents=True, exist_ok=True)
-        temp_file = self.sessions_path.with_suffix(".tmp")
+        self._validate(data)
+        temp_file = self.sessions_path.with_name(f"{self.sessions_path.name}.{uuid.uuid4().hex}.tmp")
         with open(temp_file, "w", encoding="utf-8") as f:
             json.dump(data, f, indent=2, ensure_ascii=False)
+            f.flush()
+            os.fsync(f.fileno())
+        # Keep only a validated previous version; never replace a good backup with corrupt bytes.
+        if self.sessions_path.is_file():
+            try:
+                self._validate(json.loads(self.sessions_path.read_text(encoding="utf-8")))
+            except (OSError, ValueError, TypeError):
+                pass
+            else:
+                backup_temp = temp_file.with_suffix(".bak.tmp")
+                shutil.copy2(self.sessions_path, backup_temp)
+                backup_temp.replace(self.sessions_path.with_suffix(".json.bak"))
         for attempt in range(4):
             try:
                 temp_file.replace(self.sessions_path)
