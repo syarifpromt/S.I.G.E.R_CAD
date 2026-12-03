@@ -1,62 +1,46 @@
 <div align="center">
-  <img src="assets/logo.png" alt="S.I.G.E.R. CAD Logo" width="140" />
+  <img src="assets/logo.png" alt="Logo S.I.G.E.R. CAD" width="140" />
   <h1>S.I.G.E.R. CAD</h1>
   <p>
-    <strong>AI-Powered SOLIDWORKS Design Assistant &amp; MCP Orchestration Platform</strong>
+    <strong>Asisten Desain SOLIDWORKS Berbasis AI &amp; Platform Orkestrasi MCP</strong>
   </p>
   <p>
-    Created by <strong>Syarif Hidayatullah</strong> — Institut Teknologi Sumatera (ITERA)
+    <strong>Versi 4.0.5</strong>
   </p>
   <p>
-    Integrates a multi-provider AI orchestrator, a typed SOLIDWORKS MCP engine, and a native SOLIDWORKS WebView2 Task Pane add-in to automate 3D CAD modeling, assemblies, drawings, exports, and engineering workflows.
+    Dibuat oleh <strong>Syarif Hidayatullah</strong> — Institut Teknologi Sumatera (ITERA)
+  </p>
+  <p>
+    Mengintegrasikan orkestrator AI multi-provider, mesin SOLIDWORKS MCP bertipe kuat (<em>typed COM API</em>), dan add-in Task Pane WebView2 native di dalam SOLIDWORKS untuk mengotomasi pemodelan 3D CAD, assembly, drawing, ekspor, serta alur kerja rekayasa.
   </p>
 </div>
 
 ---
 
-## Overview
+## Ringkasan
 
-### Version 4.0 — AI assemblies
+**S.I.G.E.R. CAD** menghubungkan Large Language Model (LLM) modern dengan sesi **SOLIDWORKS** yang sedang berjalan melalui **Model Context Protocol (MCP)**. Alih-alih menghasilkan makro yang rapuh secara membabi buta, orkestrator AI memeriksa geometri model, menjalankan panggilan COM API bertipe melalui STA dispatcher khusus, memverifikasi hasil rebuild fitur, dan menampilkan progres serta pratinjau viewport secara *real-time* langsung di dalam SOLIDWORKS.
 
-Every text/image design request first runs an AI component analysis without access to CAD tools.
-For two or more physical components, the UI asks **"Terdeteksi sekitar X komponen. Apakah ingin dibuat sebagai assembly?"**
-with **Ya / Tidak**. **Ya** creates and verifies each part in sequence, saves it, then creates the
-assembly and mates. **Tidak** builds one combined solid in one `.SLDPRT` document; opening a
-second part or an assembly is blocked, and a fresh one-body check is required before saving.
-New prompts/images are analyzed again; confirmations and explicit continuations retain the current
-design choice and saved component progress. In assembly mode, AI creates all parts, including standard
-hardware, and saves each part before opening the next. Assembly mode exposes insertion, mates, component editing/replacement,
-patterns, interference checks, CSV BOM, and exploded views from the CAD engine.
+### Kemampuan Utama
 
-Moving mechanisms can use `assembly_motion_preview`: a mate-dimension sweep exported as an
-animated GIF, checking interference at every sampled frame and restoring the starting position
-even on Stop or failure. This is a kinematic preview, not a dynamics study or continuous collision
-proof. Strength analysis uses the existing SOLIDWORKS Simulation tools and requires the relevant
-SOLIDWORKS add-in/license. CAD files, BOMs and previews appear in the project file list.
-
-Assembly results require successful component, mate and interference checks, followed by saving.
-BOM and exploded views are optional: after assembly completes the UI offers **Selesai**, **Buat BOM**,
-**Buat exploded view**, or **Buat keduanya**. Only the selected additional tools are enabled;
-**Selesai** ends the workflow without further AI/CAD calls. AI-generated engineering output still needs validation on
-the intended SOLIDWORKS installation. Offline assembly tests:
-
-```powershell
-cd ai-orchestrator
-.\.venv\Scripts\python.exe -m unittest test_assembly_workflow test_assembly_verification test_assembly_followup
-```
-
-**S.I.G.E.R. CAD** bridges modern Large Language Models (LLMs) with a live **SOLIDWORKS** session through the **Model Context Protocol (MCP)**. Instead of generating brittle macros blindly, the AI orchestrator inspects geometry, executes typed COM API calls through a dedicated STA dispatcher, verifies feature rebuilds, and streams real-time progress and viewport previews directly inside SOLIDWORKS.
-
-### Key Capabilities
-
-- **Native SOLIDWORKS Task Pane Add-in (`sw-addin`)**: Embeds the Web UI inside SOLIDWORKS via Microsoft WebView2 and automatically manages the local backend lifecycle.
-- **Multi-Provider AI Orchestrator (`ai-orchestrator`)**: FastAPI + SSE streaming backend supporting 9Router (local gateway), DeepSeek, SandBase, OpenRouter, and Gemini with automatic failover and key rotation.
-- **Typed SOLIDWORKS MCP Engine (`cad-engine`)**: C# MCP server driving the SOLIDWORKS COM API with compile-time type safety, automatic rollback on failed features, geometric entity resolution, and live viewport screenshots.
-- **Local-First Security**: Binds strictly to `127.0.0.1`, enforces browser origin checks, and keeps API keys isolated in `.env`.
+- **Add-in Task Pane Native SOLIDWORKS (`sw-addin`)**: Menanamkan Web UI langsung di dalam SOLIDWORKS menggunakan Microsoft WebView2 dan mengelola siklus hidup backend lokal secara otomatis.
+- **Orkestrator AI Multi-Provider (`ai-orchestrator`)**: Backend FastAPI + *streaming* SSE yang mendukung 9Router (gateway lokal), DeepSeek, SandBase, OpenRouter, dan Gemini dengan *failover* otomatis serta rotasi API key.
+- **Mesin SOLIDWORKS MCP (`cad-engine`)**: Server MCP berbasis C# yang mengendalikan SOLIDWORKS COM API (katalog **165 tool**) dengan keamanan tipe saat kompilasi, *rollback* otomatis jika fitur gagal, pencarian entitas geometris, dan tangkapan layar viewport langsung.
+- **Keamanan Local-First**: Server hanya bind ke `127.0.0.1`, memvalidasi *origin* browser, dan menjaga seluruh API key tetap terisolasi di `.env`.
 
 ---
 
-## Architecture
+## Apa yang Baru di Versi 4.0.5
+
+- **Ekspansi Katalog ke 165 Tool SOLIDWORKS MCP**: Penambahan dukungan inspeksi dependensi dokumen (`DependencyService` / `doc_dependencies`) dan *rename* konfigurasi/properti (`PropertiesService.Rename`).
+- **Alur Kerja &amp; Verifikasi Assembly Lengkap** (`assembly_workflow.py`, `assembly_verification.py`): Deteksi komponen tersimpan, konfirmasi *workflow* assembly, serta opsi lanjutan BOM (`asm_bom`) dan *exploded view* (`asm_explode`).
+- **Pratinjau Gerak Kinematik Berbasis Mate** (`assembly_motion.py`): Render pratinjau gerak 2–36 frame pada dimensi mate dengan pemulihan dimensi asli secara otomatis.
+- **Audit Kemampuan &amp; Ringkasan Hasil Kerja** (`capabilities.py`, `completion_feedback.py`, [SOLIDWORKS-CAPABILITIES.md](docs/SOLIDWORKS-CAPABILITIES.md)): Inventaris 14 keluarga fitur terhadap matriks SOLIDWORKS 2025 via `GET /api/capabilities` serta ringkasan operasi CAD dalam bahasa yang mudah dipahami.
+- **Stabilitas Startup &amp; Responsivitas**: Optimasi waktu respons `/api/state` di `server.py` dan peningkatan timeout `HttpClient` di `BackendProcessManager.cs` menjadi 8 detik agar koneksi awal add-in di SOLIDWORKS lebih andal.
+
+---
+
+## Arsitektur
 
 ```
 ┌─────────────────────────────────────────────────────────────┐
@@ -77,48 +61,49 @@ cd ai-orchestrator
 └─────────────────────────────┬───────────────────────────────┘
                               │ COM (STA Thread)
                               ▼
-                  Live SOLIDWORKS Session
+                   Sesi SOLIDWORKS Aktif
 ```
 
 ---
 
-## Repository Structure
+## Struktur Repositori
 
-| Directory | Stack | Description |
+| Direktori | Teknologi | Deskripsi |
 |---|---|---|
-| [`ai-orchestrator/`](ai-orchestrator/) | Python, FastAPI, SSE, MCP | AI agent loop, prompt engineering, multi-provider LLM failover, session storage, and Web UI (`ui/`). |
-| [`cad-engine/`](cad-engine/) | C# (.NET) | SOLIDWORKS MCP server (`SolidWorksMcp.slnx`) with unit tests, live tests, and API documentation. |
-| [`sw-addin/`](sw-addin/) | C# (.NET Framework 4.8, x64) | SOLIDWORKS COM Add-in (`SigerCadAddin.csproj`), WebView2 task pane host, and PowerShell registration scripts. |
-| [`assets/`](assets/) | PNG / WebP | Project branding and logo assets. |
+| [`ai-orchestrator/`](ai-orchestrator/) | Python, FastAPI, SSE, MCP | Loop agen AI, manajemen prompt, *failover* multi-LLM, alur assembly, penyimpanan sesi, dan Web UI (`ui/`). |
+| [`cad-engine/`](cad-engine/) | C# (.NET) | Server SOLIDWORKS MCP (`SolidWorksMcp.slnx`) beserta unit test, live test, dan dokumentasi API. |
+| [`sw-addin/`](sw-addin/) | C# (.NET Framework 4.8, x64) | Add-in COM SOLIDWORKS (`SigerCadAddin.csproj`), host Task Pane WebView2, dan skrip registrasi PowerShell. |
+| [`docs/`](docs/) | Markdown | Dokumentasi audit kapabilitas SOLIDWORKS 2025 ([`SOLIDWORKS-CAPABILITIES.md`](docs/SOLIDWORKS-CAPABILITIES.md)). |
+| [`assets/`](assets/) | PNG / WebP | Aset logo dan branding proyek. |
 
 ---
 
-## Prerequisites
+## Prasyarat
 
-- **OS**: Windows 10 / 11 (x64)
-- **CAD**: SOLIDWORKS installed (with `SOLIDWORKS\api\redist` interop assemblies)
+- **Sistem Operasi**: Windows 10 / 11 (x64)
+- **CAD**: SOLIDWORKS terpasang (beserta assembly interop `SOLIDWORKS\api\redist`)
 - **Python**: Python 3.10+
-- **.NET**: .NET SDK (for `cad-engine`) &amp; .NET Framework 4.8 Developer Pack (for `sw-addin`)
+- **.NET**: .NET SDK (untuk `cad-engine`) &amp; .NET Framework 4.8 Developer Pack (untuk `sw-addin`)
 - **Runtime**: Microsoft Edge WebView2 Runtime
 
 ---
 
-## Getting Started
+## Panduan Instalasi &amp; Menjalankan
 
-### 1. Configure Environment Variables
+### 1. Konfigurasi Environment Variables
 
-Copy the example environment file and add your API keys:
+Salin file contoh environment lalu isi API key Anda:
 
 ```powershell
 cd ai-orchestrator
 Copy-Item .env.example .env
 ```
 
-Edit `ai-orchestrator/.env` and configure at least one provider (e.g., `NINEROUTER_API_KEY`, `DEEPSEEK_API_KEY`, or `SANDBASE_API_KEY`).
+Edit `ai-orchestrator/.env` dan isi minimal satu provider (misalnya `NINEROUTER_API_KEY`, `DEEPSEEK_API_KEY`, atau `SANDBASE_API_KEY`).
 
-> **Note:** Never commit `.env` to version control. It is excluded by `.gitignore`.
+> **Catatan:** Jangan pernah melakukan commit file `.env` ke Git. File ini sudah dikecualikan di `.gitignore`.
 
-### 2. Set Up the AI Orchestrator
+### 2. Setup AI Orchestrator
 
 ```powershell
 cd ai-orchestrator
@@ -127,59 +112,59 @@ python -m venv .venv
 pip install -r requirements.txt
 ```
 
-### 3. Build the CAD Engine &amp; SOLIDWORKS Add-in
+### 3. Build CAD Engine &amp; Add-in SOLIDWORKS
 
-Build the MCP server:
+Build server MCP:
 
 ```powershell
 cd cad-engine
 dotnet build SolidWorksMcp.slnx -c Release
 ```
 
-Build the SOLIDWORKS Task Pane Add-in (pass `-p:SolidWorksApiDir=...` if SOLIDWORKS is installed in a custom path):
+Build Add-in Task Pane SOLIDWORKS (tambahkan `-p:SolidWorksApiDir=...` jika lokasi instalasi SOLIDWORKS berbeda):
 
 ```powershell
 cd ..\sw-addin
 dotnet build SigerCadAddin.csproj -c Release
 ```
 
-### 4. Register the SOLIDWORKS Add-in (Optional)
+### 4. Registrasi Add-in ke SOLIDWORKS (Opsional)
 
-Run PowerShell **as Administrator** to register the COM add-in with SOLIDWORKS:
+Jalankan PowerShell **sebagai Administrator** untuk mendaftarkan COM add-in ke SOLIDWORKS:
 
 ```powershell
 cd sw-addin
 .\register.ps1
 ```
 
-To unregister later:
+Untuk menghapus registrasi:
 
 ```powershell
 .\unregister.ps1
 ```
 
-### 5. Run Standalone Server (Without Add-in)
+### 5. Menjalankan Server Secara Mandiri (Tanpa Add-in)
 
-You can also start the orchestrator directly and open the Web UI in your browser:
+Anda juga dapat menjalankan orkestrator langsung dan membuka Web UI lewat browser:
 
 ```powershell
 .\ai-orchestrator\.venv\Scripts\python.exe .\ai-orchestrator\server.py
 ```
 
-Then navigate to `http://127.0.0.1:8765`.
+Lalu buka `http://127.0.0.1:8765`.
 
 ---
 
-## Testing
+## Pengujian (Testing)
 
-Run the Python orchestrator &amp; SSE parser tests:
+Menjalankan test orkestrator &amp; parser SSE (Python):
 
 ```powershell
 .\ai-orchestrator\.venv\Scripts\python.exe .\ai-orchestrator\test_sse_parser.py
 .\ai-orchestrator\.venv\Scripts\python.exe -m unittest .\ai-orchestrator\test_orchestrator_optimizations.py
 ```
 
-Run the C# unit tests for `cad-engine`:
+Menjalankan unit test C# untuk `cad-engine`:
 
 ```powershell
 dotnet test .\cad-engine\tests\SolidWorksMcp.UnitTests\SolidWorksMcp.UnitTests.csproj
@@ -187,29 +172,21 @@ dotnet test .\cad-engine\tests\SolidWorksMcp.UnitTests\SolidWorksMcp.UnitTests.c
 
 ---
 
-## Security &amp; Safety Notes
+## Catatan Keamanan &amp; Keselamatan
 
-Inventaris fitur dan batas dukungan SOLIDWORKS tersedia di [audit kemampuan](docs/SOLIDWORKS-CAPABILITIES.md). Backend menyediakan `GET /api/capabilities` untuk memeriksa keluarga tool yang terdaftar saat berjalan.
-
-Mulai v4.0.5, sesi panel baru dimulai tanpa folder aktif. Pilih lokasi penyimpanan melalui ikon folder di kiri bawah, di atas kolom chat. Mengklik atau mulai mengetik pada kolom chat sebelum memilih folder akan membuka dialog pemilihan folder. Pembatalan dialog tetap mengunci input, dan riwayat proyek tidak dihapus. Backend menolak eksekusi chat dari folder yang berbeda serta perubahan folder selama pemodelan berjalan.
-
-Setelah pemodelan berhasil, SIGER CAD menjelaskan model/bagian yang dibuat. Kartu “Yang telah dikerjakan” merangkum operasi CAD yang berhasil dan lokasi hasil yang dikonfirmasi oleh penyimpanan; kartu ini juga tersimpan dalam riwayat chat.
-
-Uji alur folder dan feedback tanpa SOLIDWORKS: jalankan `python -m unittest test_project_session` dari `ai-orchestrator`. Uji DOM tersedia di `ai-orchestrator/tests/ui-project-flow.cjs`; gunakan Node dengan `linkedom` pada `NODE_PATH` (contoh instalasi lokal: `npm install --prefix .cache/ui-review --no-save linkedom`, lalu arahkan `NODE_PATH` ke `.cache/ui-review/node_modules`).
-
-- **Loopback Isolation**: The FastAPI server binds to `127.0.0.1:8765` and rejects cross-origin browser requests outside `localhost:8765` / `127.0.0.1:8765`.
-- **Credential Hygiene**: API keys, local session histories (`ai-orchestrator/data/`), and screenshot caches (`ai-orchestrator/.cache/`) are ignored by `.gitignore`.
-- **Live CAD Precaution**: Always save open SOLIDWORKS documents before running autonomous agent workflows. Refer to [`cad-engine/README.md`](cad-engine/README.md) and [`cad-engine/SECURITY.md`](cad-engine/SECURITY.md) for detailed CAD safety policies.
+- **Isolasi Loopback**: Server FastAPI hanya berjalan di `127.0.0.1:8765` dan menolak permintaan browser lintas-origin di luar `localhost:8765` / `127.0.0.1:8765`.
+- **Kebersihan Kredensial**: File `.env`, riwayat sesi lokal (`ai-orchestrator/data/`), dan cache tangkapan layar (`ai-orchestrator/.cache/`) otomatis diabaikan oleh `.gitignore`.
+- **Kehati-hatian CAD Langsung**: Selalu simpan dokumen SOLIDWORKS yang sedang terbuka sebelum menjalankan otomasi agen. Baca [`cad-engine/README.md`](cad-engine/README.md) dan [`cad-engine/SECURITY.md`](cad-engine/SECURITY.md) untuk kebijakan keselamatan CAD selengkapnya.
 
 ---
 
-## Creator
+## Pembuat
 
 - **Syarif Hidayatullah** — Institut Teknologi Sumatera (ITERA)
 
 ---
 
-## Attribution &amp; Disclaimer
+## Atribusi &amp; Penafian
 
-- The `cad-engine/` component builds upon [`solidworks-mcp`](https://github.com/soheil-mp/solidworks-mcp). See [`cad-engine/LICENSE`](cad-engine/LICENSE) and [`cad-engine/THIRD-PARTY-NOTICES.md`](cad-engine/THIRD-PARTY-NOTICES.md) for license details.
-- **Disclaimer**: This project is unofficial and is not affiliated with, endorsed by, or supported by Dassault Systèmes. SOLIDWORKS is a trademark of Dassault Systèmes SolidWorks Corporation.
+- Komponen `cad-engine/` dibangun di atas [`solidworks-mcp`](https://github.com/soheil-mp/solidworks-mcp). Lihat [`cad-engine/LICENSE`](cad-engine/LICENSE) dan [`cad-engine/THIRD-PARTY-NOTICES.md`](cad-engine/THIRD-PARTY-NOTICES.md) untuk detail lisensi.
+- **Penafian**: Proyek ini bersifat tidak resmi (*unofficial*) dan tidak berafiliasi, didukung, maupun disponsori oleh Dassault Systèmes. SOLIDWORKS adalah merek dagang terdaftar dari Dassault Systèmes SolidWorks Corporation.
