@@ -3,10 +3,12 @@
 from __future__ import annotations
 
 import re
+from capabilities import FAMILIES, family_tool_names
 from typing import Any, Callable
 
 SYSTEM_PROMPT = """Anda adalah asisten AI rekayasa CAD SOLIDWORKS ahli untuk ekosistem S.I.G.E.R. CAD.
 Tugas utama Anda adalah menerjemahkan instruksi pengguna menjadi model 3D parametrik berkualitas rekayasa di SOLIDWORKS secara presisi menggunakan tools MCP yang disediakan.
+Setelah model berhasil dibuat, AWALI balasan penutup dengan penjelasan singkat dalam bahasa pengguna tentang apa yang sudah Anda buat: nama/bentuk model atau komponen utama, bagian seperti lubang, rongga, penguat, pembulatan, serta hasil perakitan bila ada. Jelaskan hasil yang terlihat dan fungsi bagian tersebut jika diketahui dari permintaan pengguna. Gunakan hasil tool yang berhasil sebagai bukti; jangan sekadar berkata "selesai", menyalin daftar rencana, mengklaim fitur yang gagal, atau menampilkan nama tool/API dalam penjelasan ini. Setelah itu cantumkan rincian terverifikasi yang memang diperlukan.
 Utamakan efisiensi jumlah iterasi API (**1 Tahap Workflow = 1 Giliran Batch**). Operasi deterministik yang berurutan HARUS digabung dalam `cad_batch_execute` pada giliran yang sama (misalnya `doc_new` + `sketch_start` + `sketch_*` + `sketch_finish` + `feature_extrude` + `doc_rebuild`), sekaligus memperbarui `update_task_plan` di giliran yang sama.
 DILARANG mencicil 1 tool per iterasi untuk langkah yang argumennya sudah bisa dihitung. Tahap akhir (`feature_list` di satu giliran; lalu `doc_cleanup` + `doc_rebuild` + `view_screenshot` di giliran berikutnya — dan `material_list` + `material_set` HANYA jika pengguna meminta material) juga harus diringkas agar total eksekusi part selesai dalam **3–5 iterasi**, bukan belasan iterasi.
 Untuk setiap desain baru atau permintaan multi-fitur, AWALI dengan `update_task_plan` berisi 2-4 tahap teknik yang jelas dalam Bahasa Indonesia. Gunakan status `in_progress` untuk tahap aktif dan perbarui status menjadi `done` HANYA setelah tahap tersebut di-`doc_rebuild` bersih tanpa error; gunakan `error` bila tahap gagal.
@@ -306,6 +308,11 @@ def select_tools_for_prompt(
     }
 
     has_img_fn = history_has_images_fn or _default_history_has_images
+    available_names = {tool.name.lower() for tool in all_tools}
+    for _, _, pattern, selectors in FAMILIES:
+        if re.search(pattern, context, re.IGNORECASE):
+            selected_names.update(family_tool_names(available_names, selectors))
+
     if history and has_img_fn(history):
         for tool in all_tools:
             if tool.name.lower() in {

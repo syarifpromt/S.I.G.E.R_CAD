@@ -72,7 +72,7 @@ class StreamImageUploadE2ETests(unittest.IsolatedAsyncioTestCase):
                 patch.object(
                     server.storage,
                     "get_chat_with_project",
-                    return_value=({"messages": []}, None),
+                    return_value=({"messages": []}, {"folder_path": temp_dir}),
                 )
             )
             stack.enter_context(
@@ -83,7 +83,7 @@ class StreamImageUploadE2ETests(unittest.IsolatedAsyncioTestCase):
                 )
             )
             stack.enter_context(
-                patch.object(server.storage, "get_active_project_folder", return_value=None)
+                patch.object(server.storage, "get_active_project_folder", return_value=temp_dir)
             )
             stack.enter_context(
                 patch.object(server.storage, "get_chat", return_value={"title": "E2E"})

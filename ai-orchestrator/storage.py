@@ -66,6 +66,11 @@ class ProjectStorage:
     def get_active_project_folder(self) -> str | None:
         return self.data.get("active_project_folder")
 
+    def clear_active_project_folder(self) -> None:
+        """Require a new explicit choice without deleting project history."""
+        self.data["active_project_folder"] = None
+        self.save()
+
     def set_active_project_folder(self, folder_path: str) -> dict[str, Any]:
         norm_path = str(Path(folder_path).resolve())
         self.data["active_project_folder"] = norm_path
@@ -105,11 +110,7 @@ class ProjectStorage:
     ) -> dict[str, Any]:
         target_folder = folder_path or self.get_active_project_folder()
         if not target_folder:
-            # Jika belum ada folder proyek aktif, gunakan direktori default
-            default_folder = str((BASE_DIR / "workspace").resolve())
-            Path(default_folder).mkdir(parents=True, exist_ok=True)
-            self.set_active_project_folder(default_folder)
-            target_folder = default_folder
+            raise ValueError("Pilih folder penyimpanan model sebelum membuat chat.")
 
         proj = self.get_or_create_project(target_folder)
         chat_id = str(uuid.uuid4())
@@ -269,7 +270,9 @@ class ProjectStorage:
 
         results = []
         try:
-            for item in p.glob("*.[sS][lL][dD][pP][rR][tT]"):
+            for item in p.iterdir():
+                if item.suffix.lower() not in {".sldprt", ".sldasm", ".slddrw", ".csv", ".gif"}:
+                    continue
                 if item.is_file():
                     stat = item.stat()
                     results.append({
@@ -297,16 +300,16 @@ class ProjectStorage:
         ]
         if sldprt_files:
             file_names = [f"- {item['name']} ({item['size_bytes'] // 1024} KB)" for item in sldprt_files[:10]]
-            lines.append(f"DAFTAR FILE PART (.SLDPRT) DI FOLDER PROYEK ({len(sldprt_files)} file):")
+            lines.append(f"DAFTAR FILE CAD (.SLDPRT/.SLDASM/.SLDDRW) DAN BOM DI FOLDER PROYEK ({len(sldprt_files)} file):")
             lines.extend(file_names)
             if len(sldprt_files) > 10:
                 lines.append(f"  ... dan {len(sldprt_files) - 10} file lainnya.")
         else:
-            lines.append("Belum ada file .SLDPRT di folder proyek ini.")
+            lines.append("Belum ada file CAD di folder proyek ini.")
 
         lines.append(
             "ATURAN PENYIMPANAN: Jika melakukan pemodelan baru atau modifikasi, "
-            "simpan part ke folder proyek aktif ini menggunakan nama deskriptif bereksistensi .SLDPRT."
+            "simpan setiap komponen .SLDPRT, rakitan .SLDASM, drawing .SLDDRW dan BOM .csv ke folder proyek aktif. Jangan menimpa file lain."
         )
         return "\n".join(lines)
 

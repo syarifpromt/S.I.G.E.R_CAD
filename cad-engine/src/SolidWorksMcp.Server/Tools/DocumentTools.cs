@@ -13,6 +13,14 @@ public sealed class DocumentTools(SwSession session)
 {
     private readonly DocumentService _svc = new(session);
 
+    [McpServerTool(Name = "doc_dependencies", Title = "Inspect file references", ReadOnly = true, Destructive = false, Idempotent = true, OpenWorld = false)]
+    [Description("Lists referenced files and whether each path exists, including broken references. Does not open, resolve or modify referenced documents. Suppressed/lightweight references may reflect saved state; a missing path can also mean an unavailable network location.")]
+    public async Task<string> DocDependencies(
+        [Description("Include nested references (default true).")] bool recursive = true,
+        [Description("Document handle, title or path; default target document.")] string? doc = null,
+        CancellationToken cancellationToken = default) =>
+        ResultJson.Serialize(await new DependencyService(session).ListAsync(doc, recursive, cancellationToken));
+
     [McpServerTool(Name = "doc_new", Title = "New document", ReadOnly = false, Destructive = false, Idempotent = false, OpenWorld = false)]
     [Description("Creates a new part, assembly or drawing (owned by this server) and makes it the target document. Units default to MMGS " +
                  "(mm, g, s) whatever the template says. A drawing starts as A3 landscape, ISO sheet format, first angle, 1:1 " +

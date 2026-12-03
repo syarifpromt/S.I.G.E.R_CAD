@@ -66,6 +66,9 @@
   const state = {
     activeChatId: null,
     activeProjectFolder: null,
+    projectSessionReady: false,
+    projectSessionPromise: null,
+    folderPickerOpen: false,
     chats: [],
     pendingDeletedChatId: null,
     pendingFreshChatAfterDelete: false,
@@ -175,6 +178,7 @@
     btnToggleTheme: document.getElementById("btn-toggle-theme"),
     btnFolderPill: document.getElementById("btn-folder-pill"),
     folderPillLabel: document.getElementById("folder-pill-label"),
+    folderFeedback: document.getElementById("folder-feedback"),
     sidebar: document.getElementById("sidebar"),
     sidebarBackdrop: document.getElementById("sidebar-backdrop"),
     sidebarProjectName: document.getElementById("sidebar-project-name"),
@@ -282,8 +286,28 @@
     renderOpenRouterSettings();
     renderNineRouterSettings();
     setupEventListeners();
+    if (typeof ResizeObserver !== "undefined") {
+      const composer = document.querySelector(".composer-card-wrapper");
+      new ResizeObserver(() => {
+        el.app.style.setProperty("--composer-height", `${composer.getBoundingClientRect().height}px`);
+      }).observe(composer);
+    }
     updateSendStopButton();
-    fetchAppState();
+    state.projectSessionPromise = initializeProjectSession();
+  }
+
+  async function initializeProjectSession() {
+    try {
+      const res = await fetch("/api/session/start", { method: "POST" });
+      // An active turn keeps its destination even if the panel is reloaded.
+      if (!res.ok && res.status !== 409) throw new Error("Gagal memulai sesi proyek.");
+      await fetchAppState();
+      state.projectSessionReady = true;
+    } catch (err) {
+      el.folderFeedback.textContent = "Sesi belum siap. Klik folder untuk mencoba kembali.";
+      console.error("[ERROR projectSession]", err);
+    }
+    updateSendStopButton();
   }
 
   function applyTheme(theme) {
@@ -328,7 +352,12 @@
 
       // Update Project info
       const wasServerBusy = state.serverBusy;
-      state.activeProjectFolder = data.active_project_folder;
+      const previousFolder = state.activeProjectFolder;
+      state.activeProjectFolder = data.active_project_folder || null;
+      if (previousFolder !== state.activeProjectFolder) {
+        state.activeChatId = null;
+        renderMessages([]);
+      }
       state.chats = (data.chats || []).filter((chat) => chat.id !== state.pendingDeletedChatId);
       state.sldprtFiles = data.sldprt_files || [];
       state.serverBusy = Boolean(data.is_busy);
@@ -410,6 +439,12 @@
         el.sidebarProjectName.textContent = "Belum Ada Folder";
         el.sidebarProjectPath.textContent = "Klik untuk memilih folder CAD";
       }
+      const folderTitle = state.activeProjectFolder
+        ? `Folder penyimpanan: ${state.activeProjectFolder}\nKlik untuk mengganti folder`
+        : "Pilih folder penyimpanan model";
+      el.btnFolderPill.title = folderTitle;
+      el.btnFolderPill.setAttribute("aria-label", folderTitle);
+      el.btnFolderPill.classList.toggle("has-folder", Boolean(state.activeProjectFolder));
 
       renderSldprtFiles();
       renderChatSessions();
@@ -421,7 +456,7 @@
           loadChatDetail(targetChatId);
         } else if (wasServerBusy && !state.serverBusy && !state.isGenerating && state.activeChatId) {
           loadChatDetail(state.activeChatId);
-        } else if (!targetChatId && state.chats.length === 0) {
+        } else if (state.activeProjectFolder && !targetChatId && state.chats.length === 0) {
           createNewChat();
         }
       }
@@ -431,18 +466,39 @@
   }
 
   async function triggerPickFolder() {
+    if (state.folderPickerOpen || state.isGenerating || state.serverBusy) return false;
+    state.folderPickerOpen = true;
+    updateSendStopButton();
     try {
-      el.folderPillLabel.textContent = "Membuka folder dialog...";
-      const res = await fetch("/api/folder/pick", { method: "POST" });
-      if (res.ok) {
-        await fetchAppState();
+      if (state.projectSessionPromise) await state.projectSessionPromise;
+      if (!state.projectSessionReady) {
+        state.projectSessionPromise = initializeProjectSession();
+        await state.projectSessionPromise;
+        if (!state.projectSessionReady) return false;
       }
+      el.folderPillLabel.textContent = "Membuka folder dialog...";
+      el.folderFeedback.textContent = "Pilih lokasi penyimpanan model Anda.";
+      const res = await fetch("/api/folder/pick", { method: "POST" });
+      if (!res.ok) {
+        const data = await res.json().catch(() => ({}));
+        throw new Error(data.detail || "Gagal membuka pilihan folder.");
+      }
+      await fetchAppState();
+      el.folderFeedback.textContent = state.activeProjectFolder ? "" : "Folder belum dipilih. Pilih folder untuk menggunakan chat.";
+      return Boolean(state.activeProjectFolder);
     } catch (err) {
+      el.folderFeedback.textContent = err.message || "Gagal memilih folder. Silakan coba lagi.";
       console.error("[ERROR pickFolder]", err);
+      return false;
+    } finally {
+      state.folderPickerOpen = false;
+      updateSendStopButton();
+      if (state.activeProjectFolder && state.projectSessionReady) el.chatInput.focus?.();
     }
   }
 
   async function createNewChat() {
+    if (!state.activeProjectFolder) return null;
     try {
       const res = await fetch("/api/chats", {
         method: "POST",
@@ -471,6 +527,7 @@
   }
 
   async function loadChatDetail(chatId) {
+    const requestedFolder = state.activeProjectFolder;
     try {
       state.activeChatId = chatId;
       renderChatSessions();
@@ -478,6 +535,7 @@
       const res = await fetch(`/api/chats/${chatId}`);
       if (!res.ok) throw new Error("Chat tidak ditemukan");
       const chat = await res.json();
+      if (requestedFolder !== state.activeProjectFolder || state.activeChatId !== chatId) return;
 
       // Pertahankan pilihan bar geser dari localStorage setelah restart SOLIDWORKS;
       // hanya pakai tier chat bila localStorage belum pernah menyimpan pilihan level.
@@ -579,7 +637,7 @@
       el.btnToggleSldprt.textContent = isExpanded ? "Tutup ▴" : "Lihat ▾";
     }
     if (state.sldprtFiles.length === 0) {
-      el.sldprtFileList.innerHTML = '<div class="empty-list-hint">Belum ada file .SLDPRT</div>';
+      el.sldprtFileList.innerHTML = '<div class="empty-list-hint">Belum ada file CAD</div>';
       return;
     }
 
@@ -673,6 +731,8 @@
       appendMessageToDOM(msg.role, msg.text, msg.images, msg.tool_events, {
         isLastMessage: idx === messages.length - 1,
         messageId: msg.id,
+        confirmedAssemblyMode: assemblyConfirmationMode(messages[idx + 1]?.text),
+        confirmedFollowup: followupConfirmationValue(messages[idx + 1]?.text),
       });
     });
 
@@ -705,7 +765,7 @@
       }
 
       const textSpan = document.createElement("div");
-      textSpan.textContent = text;
+      textSpan.textContent = confirmationDisplayText(text);
       bubble.appendChild(textSpan);
       row.appendChild(bubble);
     } else {
@@ -716,13 +776,27 @@
           isLastMessage,
           messageId,
         });
+        if (options.confirmedAssemblyMode || options.confirmedFollowup) {
+          stepperCard.querySelector(".activity-status-label").textContent = "Konfirmasi diterima";
+          const icon = stepperCard.querySelector(".activity-status-icon");
+          icon.className = "activity-status-icon confirmed";
+          icon.textContent = "\u2713";
+        }
         row.appendChild(stepperCard);
       }
 
       const content = document.createElement("div");
       content.className = "assistant-content";
       content.innerHTML = formatMarkdown(text);
+      content.hidden = Array.isArray(toolEvents) && toolEvents.some((ev) => (ev.event || ev.type) === "clarification"
+        && ev.data?.questions?.some((q) => q.id === "assembly_mode")
+        && String(ev.data.intro || "").trim() === String(text || "").trim());
       row.appendChild(content);
+
+      const feedback = [...(toolEvents || [])].reverse()
+        .find((ev) => (ev.event || ev.type) === "turn_summary" && ev.data?.status === "completed")
+        ?.data?.completion_feedback;
+      if (feedback) row.appendChild(renderCompletionFeedback(feedback));
 
       if (toolEvents && toolEvents.length > 0) {
         toolEvents
@@ -736,7 +810,11 @@
           })
           .filter(Boolean)
           .forEach((payload) => {
-            row.appendChild(renderClarificationCard(payload, { readOnly: !isLastMessage }));
+            row.appendChild(renderClarificationCard(payload, {
+              readOnly: !isLastMessage,
+              confirmedMode: options.confirmedAssemblyMode,
+              confirmedFollowup: options.confirmedFollowup,
+            }));
           });
       }
     }
@@ -744,6 +822,19 @@
     el.chatMessages.appendChild(row);
     scrollChatToBottom();
     return row;
+  }
+
+  function renderCompletionFeedback(feedback) {
+    const card = document.createElement("section");
+    card.className = "completion-feedback";
+    card.setAttribute("aria-label", "Penjelasan hasil SIGER CAD");
+    const documents = Array.isArray(feedback.documents) ? feedback.documents : [];
+    const items = Array.isArray(feedback.items) ? feedback.items : [];
+    card.innerHTML = `<h3>${escapeHtml(feedback.title || "Yang telah dikerjakan")}</h3>
+      ${documents.length ? `<p class="completion-documents">Dokumen: ${documents.map(escapeHtml).join(", ")}</p>` : ""}
+      <ul>${items.map((item) => `<li>${escapeHtml(item)}</li>`).join("")}</ul>
+      ${feedback.saved_path ? `<div class="completion-output">Lokasi hasil<span>${escapeHtml(feedback.saved_path)}</span></div>` : ""}`;
+    return card;
   }
 
   function resolveCompletionDisplay({
@@ -759,6 +850,9 @@
 
     if (wasStopped || explicitStatus === "stopped") {
       return { statusClass: "stopped", iconText: "—", labelText: "Desain dihentikan" };
+    }
+    if (explicitStatus === "waiting_user_clarification") {
+      return { statusClass: "waiting", iconText: "\u25cb", labelText: "Menunggu konfirmasi" };
     }
     if (hitIterationLimit) {
       return {
@@ -815,7 +909,12 @@
       || events.some((ev) => ["error", "autosave_error"].includes(ev.event || ev.type))
     );
     const retryable = !wasStopped && (hadAnyError || isPartial || hasFailedTask);
-    const tasks = rawTasks.map((task) => {
+    const failedAssemblyAudit = events.some((ev) => (ev.event || ev.type) === "error"
+      && ev.data?.code === "assembly_incomplete");
+    const tasks = rawTasks.map((task, index) => {
+      if (failedAssemblyAudit && rawTasks.every((t) => t?.status === "done") && index === rawTasks.length - 1) {
+        return { ...task, status: "error" };
+      }
       if (task && task.status === "in_progress") {
         return { ...task, status: (hadAnyError || wasStopped || hitIterationLimit) ? "error" : "done" };
       }
@@ -882,7 +981,8 @@
       wasStopped,
       hitIterationLimit,
       tasks,
-      explicitStatus: turnSummary?.status || null,
+      explicitStatus: turnSummary?.status || (events.some((ev) => (ev.event || ev.type) === "clarification")
+        && toolStarts.length === 0 ? "waiting_user_clarification" : null),
     });
 
     container.innerHTML = `
@@ -930,21 +1030,62 @@
     return rows.join("");
   }
 
-  function renderClarificationCard(clarificationData, { readOnly = false } = {}) {
+  function assemblyConfirmationMode(text) {
+    if (!String(text || "").startsWith("[Konfirmasi Desain]")) return null;
+    if (/satu model gabungan|assembly\s*\??\s*:\s*tidak\b/i.test(text)) return "unified";
+    if (/rakit otomatis|assembly\s*\??\s*:\s*ya\b/i.test(text)) return "assembly";
+    return null;
+  }
+
+  function followupConfirmationValue(text) {
+    if (!String(text || "").startsWith("[Konfirmasi Desain]")) return null;
+    return String(text).match(/Proses lanjutan:\s*(finish|bom|exploded|both)\b/i)?.[1]?.toLowerCase() || null;
+  }
+
+  function confirmationDisplayText(text) {
+    if (!String(text || "").startsWith("[Konfirmasi Desain]")) return text;
+    const followup = followupConfirmationValue(text);
+    if (followup) return { finish: "Selesai tanpa proses tambahan.", bom: "Buat BOM.",
+      exploded: "Buat exploded view.", both: "Buat BOM dan exploded view." }[followup];
+    const mode = assemblyConfirmationMode(text);
+    if (mode === "assembly") return "Buat sebagai assembly.";
+    if (mode === "unified") return "Gabungkan menjadi satu model.";
+    return "Spesifikasi desain dikonfirmasi.";
+  }
+
+  function clarificationIcon(assembly = false) {
+    return `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+      ${assembly
+        ? '<path d="m12 2 6 3.5v7L12 16l-6-3.5v-7L12 2Zm-6 3.5 6 3.5 6-3.5M12 9v7M6 9l-4 2.5v6L8 21l4-2.5M18 9l4 2.5v6L16 21l-4-2.5"/>'
+        : '<path d="m12 3 9 5v9l-9 5-9-5V8l9-5ZM3 8l9 5 9-5M12 13v9"/>'}
+    </svg>`;
+  }
+
+  function renderClarificationCard(clarificationData, { readOnly = false, confirmedMode = null, confirmedFollowup = null } = {}) {
     const card = document.createElement("section");
     card.className = `clarification-card${readOnly ? " submitted" : ""}`;
     card.setAttribute("aria-label", "Konfirmasi Spesifikasi Desain");
 
     const questions = Array.isArray(clarificationData?.questions) ? clarificationData.questions : [];
+    const isAssemblyChoice = questions.some((q) => q.id === "assembly_mode");
+    const isFollowup = questions.some((q) => q.id === "assembly_followup");
+    card.classList.toggle("assembly-choice-card", isAssemblyChoice);
+    card.classList.toggle("assembly-followup-card", isFollowup);
+    const componentCount = String(clarificationData.intro || questions[0]?.question || "").match(/\b(\d+)\s+komponen/i)?.[1];
     const selections = new Map();
 
     const header = document.createElement("div");
     header.className = "clarification-header";
     header.innerHTML = `
-      <span class="clarification-badge">Konfirmasi Desain</span>
-      <span class="clarification-subtitle">${readOnly ? "Pertanyaan klarifikasi sebelumnya" : "Pilih opsi atau ketik ukuran sendiri"}</span>
+      <div class="clarification-heading"><span class="clarification-heading-icon">${clarificationIcon(isAssemblyChoice)}</span>
+        <span class="clarification-badge">${isFollowup ? "LANGKAH BERIKUTNYA" : isAssemblyChoice ? "STRUKTUR MODEL" : "DETAIL DESAIN"}</span></div>
+      ${componentCount ? `<span class="clarification-count">${escapeHtml(componentCount)} komponen</span>` : ""}
     `;
     card.appendChild(header);
+    const intro = document.createElement("p");
+    intro.className = "clarification-subtitle";
+    intro.textContent = isFollowup ? "Assembly sudah selesai. Proses tambahan bersifat opsional." : isAssemblyChoice ? "Pilih cara model disusun. AI akan menangani seluruh proses." : "Lengkapi pilihan berikut sebelum pemodelan dimulai.";
+    card.appendChild(intro);
 
     questions.forEach((q, qIdx) => {
       const qBlock = document.createElement("div");
@@ -952,7 +1093,7 @@
 
       const qTitle = document.createElement("div");
       qTitle.className = "clarification-q-title";
-      qTitle.textContent = `${qIdx + 1}. ${q.question || "Pilih spesifikasi"}`;
+      qTitle.textContent = isFollowup ? "Lanjutkan proses?" : isAssemblyChoice ? "Buat sebagai assembly?" : `${questions.length > 1 ? `${qIdx + 1}. ` : ""}${q.question || "Pilih spesifikasi"}`;
       qBlock.appendChild(qTitle);
 
       const optsWrap = document.createElement("div");
@@ -968,16 +1109,20 @@
       customWrap.appendChild(customInput);
 
       const options = Array.isArray(q.options) ? q.options : [];
-      const fallbackOpt = options.find((o) => o.recommended) || options[0];
+      const fallbackOpt = (readOnly && (isAssemblyChoice || isFollowup))
+        ? options.find((o) => o.value === (isFollowup ? confirmedFollowup : confirmedMode))
+        : options.find((o) => o.recommended) || options[0];
 
       const optButtons = [];
       const selectOption = (btn, opt, isCustom) => {
         optButtons.forEach((b) => {
           b.classList.remove("selected");
           b.setAttribute("aria-checked", "false");
+          b.tabIndex = -1;
         });
         btn.classList.add("selected");
         btn.setAttribute("aria-checked", "true");
+        btn.tabIndex = 0;
         if (isCustom) {
           customWrap.classList.remove("hidden");
           customInput.focus();
@@ -995,21 +1140,44 @@
             value: opt.value || opt.label,
             isCustom: false,
           });
+          if (isFollowup) {
+            const submit = card.querySelector(".clarification-submit-btn");
+            if (submit) submit.textContent = opt.value === "finish" ? "Selesai" : "Lanjutkan";
+          }
         }
       };
 
       optsWrap.setAttribute("role", "radiogroup");
+      optsWrap.setAttribute("aria-label", qTitle.textContent);
+      optsWrap.addEventListener("keydown", (event) => {
+        const keys = ["ArrowDown", "ArrowRight", "ArrowUp", "ArrowLeft", "Home", "End"];
+        if (!keys.includes(event.key)) return;
+        const enabled = optButtons.filter((button) => !button.disabled);
+        if (!enabled.length) return;
+        event.preventDefault();
+        const current = enabled.indexOf(document.activeElement);
+        const step = ["ArrowUp", "ArrowLeft"].includes(event.key) ? -1 : 1;
+        const index = event.key === "Home" ? 0 : event.key === "End" ? enabled.length - 1
+          : (current + step + enabled.length) % enabled.length;
+        enabled[index].click();
+        enabled[index].focus();
+      });
       options.forEach((opt) => {
         const btn = document.createElement("button");
         btn.type = "button";
         btn.setAttribute("role", "radio");
         btn.setAttribute("aria-checked", "false");
+        btn.tabIndex = -1;
         btn.className = `clarification-opt-btn${opt.recommended ? " recommended" : ""}`;
         btn.disabled = readOnly;
+        const isAssemblyOption = isAssemblyChoice && opt.value === "assembly";
+        const optionTitle = isAssemblyChoice ? (isAssemblyOption ? "Ya, buat assembly" : "Tidak, satu model") : opt.label;
+        const description = isAssemblyChoice ? (isAssemblyOption ? "Part terpisah, dirakit otomatis." : "Seluruh bentuk digabung dalam satu part.") : (opt.description || "");
         btn.innerHTML = `
+          ${isAssemblyChoice ? `<span class="clarification-option-icon">${clarificationIcon(isAssemblyOption)}</span>` : ""}
+          <span class="clarification-option-copy"><span class="clarification-opt-label">${escapeHtml(optionTitle)}</span>
+          ${description ? `<span class="clarification-opt-description">${escapeHtml(description)}</span>` : ""}</span>
           <span class="clarification-radio" aria-hidden="true"></span>
-          <span class="clarification-opt-label">${escapeHtml(opt.label)}</span>
-          ${opt.recommended ? '<span class="clarification-rec-tag">Rekomendasi</span>' : ""}
         `;
         btn.addEventListener("click", () => selectOption(btn, opt, false));
         optButtons.push(btn);
@@ -1024,15 +1192,22 @@
         customBtn.className = "clarification-opt-btn clarification-custom-btn";
         customBtn.disabled = readOnly;
         customBtn.innerHTML = `
+          <span class="clarification-option-copy"><span class="clarification-opt-label">Detail lainnya</span></span>
           <span class="clarification-radio" aria-hidden="true"></span>
-          <span class="clarification-opt-label">Ketik sendiri...</span>
         `;
+        customBtn.tabIndex = -1;
         customBtn.addEventListener("click", () => selectOption(customBtn, null, true));
         optButtons.push(customBtn);
         optsWrap.appendChild(customBtn);
       }
 
       if (fallbackOpt) {
+        const defaultBtn = optButtons[options.indexOf(fallbackOpt)];
+        if (defaultBtn) {
+          defaultBtn.classList.add("selected");
+          defaultBtn.setAttribute("aria-checked", "true");
+          defaultBtn.tabIndex = 0;
+        }
         selections.set(q.id || `q_${qIdx}`, {
           question: q.question,
           label: fallbackOpt.label,
@@ -1055,32 +1230,59 @@
       card.appendChild(qBlock);
     });
 
+    const footer = document.createElement("div");
+    footer.className = "clarification-actions";
+    const feedback = document.createElement("span");
+    feedback.className = "clarification-feedback";
+    feedback.setAttribute("role", "status");
+    feedback.textContent = readOnly ? "Pilihan telah dikonfirmasi" : "Anda menentukan, AI mengerjakan.";
+    footer.appendChild(feedback);
+    card.appendChild(footer);
     if (!readOnly) {
       const actions = document.createElement("div");
-      actions.className = "clarification-actions";
+      actions.className = "clarification-submit-wrap";
       const submitBtn = document.createElement("button");
       submitBtn.type = "button";
       submitBtn.className = "clarification-submit-btn";
-      submitBtn.textContent = "Konfirmasi & Bangun 3D";
-      submitBtn.addEventListener("click", () => {
+      submitBtn.textContent = isFollowup && selections.get("assembly_followup")?.value === "finish" ? "Selesai" : "Lanjutkan";
+      submitBtn.addEventListener("click", async () => {
+        if (state.isGenerating || state.serverBusy) return;
         const lines = ["[Konfirmasi Desain]"];
         for (const item of selections.values()) {
           const chosen = item.isCustom ? (item.value || "Sesuai standar") : (item.label || item.value);
           lines.push(`- ${item.question}: ${chosen}`);
+          if (item.value === "unified") lines.push("Buat seluruh bentuk menjadi satu model gabungan dalam satu dokumen part.");
+          if (item.value === "assembly") lines.push("Buat dan simpan komponen satu per satu, kemudian buat dokumen assembly dan rakit otomatis.");
         }
         lines.push("Lanjutkan pemodelan 3D dengan spesifikasi di atas.");
+        const assemblySelection = selections.get("assembly_mode");
+        const followupSelection = selections.get("assembly_followup");
+        const confirmation = followupSelection
+          ? `[Konfirmasi Desain]\nProses lanjutan: ${followupSelection.value}`
+          : assemblySelection
+          ? `[Konfirmasi Desain]\nAssembly: ${assemblySelection.value === "assembly" ? "Ya" : "Tidak"}`
+          : lines.join("\n");
 
         card.classList.add("submitted");
         card.querySelectorAll("button, input").forEach((elNode) => {
           elNode.disabled = true;
         });
-        submitBtn.textContent = "Terkirim";
+        feedback.textContent = "Pilihan dikonfirmasi";
+        const priorStatus = card.closest(".message-row")?.querySelector(".activity-status-label");
+        if (priorStatus) priorStatus.textContent = "Konfirmasi diterima";
+        submitBtn.textContent = "Dikonfirmasi";
 
-        el.chatInput.value = lines.join("\n");
-        sendMessage();
+        const sent = await sendMessage({ assemblyMode: assemblySelection?.value || null, assemblyFollowup: followupSelection?.value || null, confirmationText: confirmation });
+        if (!sent) {
+          card.classList.remove("submitted");
+          card.querySelectorAll("button, input").forEach((node) => { node.disabled = false; });
+          submitBtn.textContent = "Coba Kirim Lagi";
+          feedback.textContent = "Konfirmasi belum terkirim.";
+          if (priorStatus) priorStatus.textContent = "Menunggu konfirmasi";
+        }
       });
       actions.appendChild(submitBtn);
-      card.appendChild(actions);
+      footer.appendChild(actions);
     }
 
     return card;
@@ -1090,12 +1292,16 @@
   // SEND MESSAGE & SSE STREAMING
   // ==========================================
 
-  async function sendMessage({ retryFromMessageId = null } = {}) {
+  async function sendMessage({ retryFromMessageId = null, assemblyMode = null, assemblyFollowup = null, confirmationText = null } = {}) {
     if (state.isGenerating || state.serverBusy) return false;
+    if (!state.activeProjectFolder || !state.projectSessionReady) {
+      await triggerPickFolder();
+      return false;
+    }
     const retryId = String(retryFromMessageId || "").trim();
     const text = retryId
       ? "Coba lagi dari progres terakhir. Lanjutkan tanpa mengulang tahap yang sudah berhasil."
-      : el.chatInput.value.trim();
+      : (confirmationText ?? el.chatInput.value.trim());
     if (!text && state.pendingImages.length === 0) return false;
 
     if (!state.activeChatId) {
@@ -1107,7 +1313,7 @@
     el.emptyState.style.display = "none";
 
     // 1. Snapshot pending images to display preview immediately
-    const pendingFiles = retryId ? [] : state.pendingImages;
+    const pendingFiles = retryId || confirmationText !== null ? [] : state.pendingImages;
     const tempImagePreviews = pendingFiles.map((file) => URL.createObjectURL(file));
     state.messagePreviewUrls.push(...tempImagePreviews);
     appendMessageToDOM("user", text, tempImagePreviews);
@@ -1116,6 +1322,8 @@
     const formData = new FormData();
     formData.append("chat_id", state.activeChatId);
     formData.append("message", text);
+    if (assemblyMode) formData.append("assembly_mode", assemblyMode);
+    if (assemblyFollowup) formData.append("assembly_followup", assemblyFollowup);
     formData.append("tier", state.selectedTier);
     formData.append("provider", state.selectedProvider);
     if (retryId) {
@@ -1147,9 +1355,11 @@
     pendingFiles.forEach((f) => formData.append("images", f));
 
     // Reset Composer
-    el.chatInput.value = "";
-    el.chatInput.style.height = "auto";
-    if (!retryId) clearPendingImages();
+    if (confirmationText === null) {
+      el.chatInput.value = "";
+      el.chatInput.style.height = "auto";
+      if (!retryId) clearPendingImages();
+    }
 
     // 2. Set Generating State
     state.isGenerating = true;
@@ -1185,6 +1395,7 @@
     // 4. AbortController for fetch
     state.abortController = new AbortController();
 
+    let requestAccepted = false;
     try {
       const response = await fetch("/api/chat/stream", {
         method: "POST",
@@ -1202,6 +1413,7 @@
         );
       }
 
+      requestAccepted = true;
       const reader = response.body.getReader();
       const decoder = new TextDecoder("utf-8");
       let buffer = "";
@@ -1260,7 +1472,7 @@
       // Refresh sidebar files & chat list
       fetchAppState();
     }
-    return true;
+    return requestAccepted;
   }
 
   /**
@@ -1505,6 +1717,10 @@
 
     } else if (eventType === "clarification") {
       if (data && Array.isArray(data.questions) && data.questions.length > 0) {
+        if (data.questions.some((q) => q.id === "assembly_mode")) {
+          contentEl.dataset.clarificationIntro = data.intro || "";
+          contentEl.hidden = contentEl.textContent.trim() === String(data.intro || "").trim();
+        }
         rowEl.appendChild(renderClarificationCard(data, { readOnly: false }));
         scrollChatToBottom();
       }
@@ -1547,6 +1763,14 @@
       }
       if (data.text) {
         contentEl.innerHTML = formatMarkdown(data.text);
+        contentEl.hidden = Boolean(contentEl.dataset.clarificationIntro)
+          && String(data.text).trim() === contentEl.dataset.clarificationIntro.trim();
+      }
+      if (data.status === "completed" && data.completion_feedback) {
+        rowEl.querySelector(".completion-feedback")?.remove();
+        const feedbackCard = renderCompletionFeedback(data.completion_feedback);
+        // Keep the assembly follow-up question after the explanation of the result.
+        contentEl.insertAdjacentElement("afterend", feedbackCard);
       }
       // Auto-title & size update: update chat title and stored size after turn finishes
       if (data.new_title || typeof data.chat_size_bytes === "number") {
@@ -1668,10 +1892,15 @@
     const isBusy = state.isGenerating || state.serverBusy;
     if (el.chatInput) {
       el.chatInput.disabled = isBusy;
+      el.chatInput.readOnly = !state.activeProjectFolder || !state.projectSessionReady || state.folderPickerOpen;
       el.chatInput.placeholder = isBusy
         ? "Sedang menyusun model CAD... Tekan Stop untuk membatalkan"
-        : "Jelaskan desain atau spesifikasi CAD yang ingin Anda buat...";
+        : !state.activeProjectFolder
+          ? "Pilih folder penyimpanan untuk mulai membuat model..."
+          : "Jelaskan desain atau spesifikasi CAD yang ingin Anda buat...";
     }
+    el.btnFolderPill.disabled = isBusy || state.folderPickerOpen;
+    el.btnSidebarPickFolder.disabled = isBusy || state.folderPickerOpen;
     if (el.fileInput) {
       el.fileInput.disabled = isBusy;
     }
@@ -1688,8 +1917,8 @@
     }
     el.btnSendStop.disabled = (
       !isBusy
-      && (!el.chatInput || !el.chatInput.value.trim())
-      && state.pendingImages.length === 0
+      && (state.folderPickerOpen || !state.projectSessionReady
+        || ((!el.chatInput || !el.chatInput.value.trim()) && state.pendingImages.length === 0))
     );
   }
 
@@ -1698,6 +1927,10 @@
   // ==========================================
 
   function addPendingImage(file) {
+    if (!state.activeProjectFolder || !state.projectSessionReady) {
+      triggerPickFolder();
+      return;
+    }
     if (!file || !file.type.startsWith("image/")) return;
     if (state.pendingImages.length >= 6) {
       alert("Maksimal 6 gambar per giliran.");
@@ -2470,7 +2703,10 @@
     el.btnToggleSidebar.addEventListener("click", openSidebar);
     el.btnCloseSidebar.addEventListener("click", closeSidebar);
     el.sidebarBackdrop.addEventListener("click", closeSidebar);
-    el.btnNewChat.addEventListener("click", createNewChat);
+    el.btnNewChat.addEventListener("click", () => {
+      if (!state.activeProjectFolder || !state.projectSessionReady) triggerPickFolder();
+      else createNewChat();
+    });
     el.chatSessionList.addEventListener("click", handleChatSessionListClick);
     el.chatMessages.addEventListener("click", (event) => {
       const button = event.target.closest(".retry-turn-btn");
@@ -2663,6 +2899,14 @@
     });
 
     // Composer Input & Auto-grow
+    const requireFolderForInput = (event) => {
+      if (state.activeProjectFolder && state.projectSessionReady && !state.folderPickerOpen) return;
+      event.preventDefault();
+      if (!state.isGenerating && !state.serverBusy) triggerPickFolder();
+    };
+    el.chatInput.addEventListener("pointerdown", requireFolderForInput);
+    el.chatInput.addEventListener("focus", requireFolderForInput);
+    el.chatInput.addEventListener("beforeinput", requireFolderForInput);
     el.chatInput.addEventListener("input", () => {
       el.chatInput.style.height = "auto";
       el.chatInput.style.height = Math.min(el.chatInput.scrollHeight, 120) + "px";
@@ -2670,6 +2914,10 @@
     });
 
     el.chatInput.addEventListener("keydown", (e) => {
+      if (e.key !== "Tab" && (!state.activeProjectFolder || !state.projectSessionReady)) {
+        requireFolderForInput(e);
+        return;
+      }
       if (e.key === "Enter" && !e.shiftKey) {
         e.preventDefault();
         sendMessage();
@@ -2686,6 +2934,7 @@
     });
 
     // File input picker
+    el.fileInput.addEventListener("click", requireFolderForInput);
     el.fileInput.addEventListener("change", (e) => {
       const files = Array.from(e.target.files || []);
       files.forEach(addPendingImage);
@@ -2695,6 +2944,10 @@
     // Paste image from clipboard (Ctrl+V)
     document.addEventListener("paste", (e) => {
       if (state.isGenerating || state.serverBusy) return;
+      if ((!state.activeProjectFolder || !state.projectSessionReady) && el.chatInput.contains(e.target)) {
+        requireFolderForInput(e);
+        return;
+      }
       const items = e.clipboardData ? e.clipboardData.items : [];
       for (const item of items) {
         if (item.type.indexOf("image") !== -1) {

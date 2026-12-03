@@ -16,6 +16,35 @@
 
 ## Overview
 
+### Version 4.0 — AI assemblies
+
+Every text/image design request first runs an AI component analysis without access to CAD tools.
+For two or more physical components, the UI asks **"Terdeteksi sekitar X komponen. Apakah ingin dibuat sebagai assembly?"**
+with **Ya / Tidak**. **Ya** creates and verifies each part in sequence, saves it, then creates the
+assembly and mates. **Tidak** builds one combined solid in one `.SLDPRT` document; opening a
+second part or an assembly is blocked, and a fresh one-body check is required before saving.
+New prompts/images are analyzed again; confirmations and explicit continuations retain the current
+design choice and saved component progress. In assembly mode, AI creates all parts, including standard
+hardware, and saves each part before opening the next. Assembly mode exposes insertion, mates, component editing/replacement,
+patterns, interference checks, CSV BOM, and exploded views from the CAD engine.
+
+Moving mechanisms can use `assembly_motion_preview`: a mate-dimension sweep exported as an
+animated GIF, checking interference at every sampled frame and restoring the starting position
+even on Stop or failure. This is a kinematic preview, not a dynamics study or continuous collision
+proof. Strength analysis uses the existing SOLIDWORKS Simulation tools and requires the relevant
+SOLIDWORKS add-in/license. CAD files, BOMs and previews appear in the project file list.
+
+Assembly results require successful component, mate and interference checks, followed by saving.
+BOM and exploded views are optional: after assembly completes the UI offers **Selesai**, **Buat BOM**,
+**Buat exploded view**, or **Buat keduanya**. Only the selected additional tools are enabled;
+**Selesai** ends the workflow without further AI/CAD calls. AI-generated engineering output still needs validation on
+the intended SOLIDWORKS installation. Offline assembly tests:
+
+```powershell
+cd ai-orchestrator
+.\.venv\Scripts\python.exe -m unittest test_assembly_workflow test_assembly_verification test_assembly_followup
+```
+
 **S.I.G.E.R. CAD** bridges modern Large Language Models (LLMs) with a live **SOLIDWORKS** session through the **Model Context Protocol (MCP)**. Instead of generating brittle macros blindly, the AI orchestrator inspects geometry, executes typed COM API calls through a dedicated STA dispatcher, verifies feature rebuilds, and streams real-time progress and viewport previews directly inside SOLIDWORKS.
 
 ### Key Capabilities
@@ -159,6 +188,14 @@ dotnet test .\cad-engine\tests\SolidWorksMcp.UnitTests\SolidWorksMcp.UnitTests.c
 ---
 
 ## Security &amp; Safety Notes
+
+Inventaris fitur dan batas dukungan SOLIDWORKS tersedia di [audit kemampuan](docs/SOLIDWORKS-CAPABILITIES.md). Backend menyediakan `GET /api/capabilities` untuk memeriksa keluarga tool yang terdaftar saat berjalan.
+
+Mulai v4.0.5, sesi panel baru dimulai tanpa folder aktif. Pilih lokasi penyimpanan melalui ikon folder di kiri bawah, di atas kolom chat. Mengklik atau mulai mengetik pada kolom chat sebelum memilih folder akan membuka dialog pemilihan folder. Pembatalan dialog tetap mengunci input, dan riwayat proyek tidak dihapus. Backend menolak eksekusi chat dari folder yang berbeda serta perubahan folder selama pemodelan berjalan.
+
+Setelah pemodelan berhasil, SIGER CAD menjelaskan model/bagian yang dibuat. Kartu “Yang telah dikerjakan” merangkum operasi CAD yang berhasil dan lokasi hasil yang dikonfirmasi oleh penyimpanan; kartu ini juga tersimpan dalam riwayat chat.
+
+Uji alur folder dan feedback tanpa SOLIDWORKS: jalankan `python -m unittest test_project_session` dari `ai-orchestrator`. Uji DOM tersedia di `ai-orchestrator/tests/ui-project-flow.cjs`; gunakan Node dengan `linkedom` pada `NODE_PATH` (contoh instalasi lokal: `npm install --prefix .cache/ui-review --no-save linkedom`, lalu arahkan `NODE_PATH` ke `.cache/ui-review/node_modules`).
 
 - **Loopback Isolation**: The FastAPI server binds to `127.0.0.1:8765` and rejects cross-origin browser requests outside `localhost:8765` / `127.0.0.1:8765`.
 - **Credential Hygiene**: API keys, local session histories (`ai-orchestrator/data/`), and screenshot caches (`ai-orchestrator/.cache/`) are ignored by `.gitignore`.

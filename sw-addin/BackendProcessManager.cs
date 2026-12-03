@@ -20,7 +20,7 @@ namespace SigerCadAddin
         private const string ShutdownUrl = BaseUrl + "/api/shutdown";
         private static readonly object Gate = new object();
         private static readonly object LogGate = new object();
-        private static readonly HttpClient HttpClient = new HttpClient { Timeout = TimeSpan.FromSeconds(2) };
+        private static readonly HttpClient HttpClient = new HttpClient { Timeout = TimeSpan.FromSeconds(8) };
         private static Process? _ownedProcess;
         private static IntPtr _jobHandle = IntPtr.Zero;
         private static Task? _startupTask;

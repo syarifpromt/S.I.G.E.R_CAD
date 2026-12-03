@@ -65,8 +65,13 @@ from orchestrator import (
     resolve_available_models_async,
 )
 from storage import UPLOADS_DIR, storage
+from completion_feedback import build_completion_feedback
+from assembly_workflow import (ASSEMBLY_MODES, ASSEMBLY_FOLLOWUPS, assembly_followup_choice,
+                               assembly_phase_issue, base_assembly_task_title, unique_saved_components)
 
 load_dotenv(dotenv_path=BASE_DIR / ".env")
+
+APP_VERSION = "4.0.5"
 
 IMAGE_MIME_BY_SUFFIX = {
     ".png": "image/png",
@@ -102,13 +107,18 @@ def _is_mutating_cad_tool(tool_name: str) -> bool:
             "appearance_set",
             "material_add",
         }
-        or tool_name.startswith(("sketch_", "feature_"))
+        or tool_name.startswith(("sketch_", "feature_", "asm_"))
     )
 
 
 def _build_retry_context(
     messages: list[dict[str, Any]],
     failed_message_id: str,
+    *,
+    assembly_mode: str | None = None,
+    component_analysis: dict[str, Any] | None = None,
+    assembly_progress: dict[str, Any] | None = None,
+    assembly_followup: str | None = None,
 ) -> tuple[str, list[dict[str, str]], dict[str, Any], bool]:
     failed_index = next(
         (
@@ -168,7 +178,9 @@ def _build_retry_context(
         raise HTTPException(status_code=422, detail="Instruksi desain asal tidak ditemukan.")
     source_message = next(
         (message for message in reversed(preceding_users) if message.get("images")),
-        preceding_users[-1],
+        next((message for message in reversed(preceding_users)
+              if not str(message.get("text", "")).startswith("[Konfirmasi Desain]")
+              and str(message.get("text", "")).strip() != RETRY_MESSAGE), preceding_users[0]),
     )
 
     plan_event = next(
@@ -202,6 +214,25 @@ def _build_retry_context(
                     {"id": task_id, "title": title, "status": normalized_status}
                 )
 
+    if resume_tasks and all(task["status"] == "done" for task in resume_tasks):
+        # A failed final audit must reopen verification, not duplicate completed parts.
+        resume_tasks[-1]["status"] = "in_progress"
+
+    saved_parts = (assembly_progress or {}).get("parts", [])
+    if assembly_mode == "assembly" and not assembly_followup:
+        for task in resume_tasks:
+            task["title"] = base_assembly_task_title(task["title"]) or task["title"]
+        expected_types = len((component_analysis or {}).get("components", []))
+        saved_count = len(unique_saved_components(saved_parts))
+        if saved_count < expected_types:
+            last_part_stage = next((i for i in range(len(resume_tasks) - 2, -1, -1)
+                                    if resume_tasks[i]["status"] == "done"), None)
+            if last_part_stage is not None:
+                resume_tasks[last_part_stage]["status"] = "in_progress"
+                for task in resume_tasks[last_part_stage + 1:]:
+                    if task["status"] != "done":
+                        task["status"] = "pending"
+
     tool_starts = {
         event.get("data", {}).get("step"): event.get("data", {}).get("tool", "")
         for event in events
@@ -226,6 +257,7 @@ def _build_retry_context(
         item for item in successful_tools
         if _is_mutating_cad_tool(item.split(":", 1)[0])
     ]
+    preserve_existing = bool(successful_mutations or (assembly_mode == "assembly" and saved_parts))
     lines = [
         "RETRY PEMODELAN CAD: giliran sebelumnya gagal atau berhenti sebelum tuntas.",
         f"Instruksi desain asal: {str(source_message.get('text') or '(tidak ada teks)')[:1500]}",
@@ -243,7 +275,17 @@ def _build_retry_context(
     if failed_tools:
         lines.append("Tool yang gagal:")
         lines.extend(f"- {item}" for item in failed_tools[-10:])
-    if successful_mutations:
+    if preserve_existing and assembly_mode == "assembly":
+        lines.extend([
+            "RETRY ASSEMBLY: pertahankan seluruh part tersimpan; doc_new BOLEH untuk komponen yang belum ada "
+            "dan dokumen assembly yang belum dibuat. Jangan membuat ulang part yang berhasil.",
+            "BOM/exploded view pada error atau plan lama bukan prasyarat assembly biasa.",
+        ])
+        if component_analysis and not assembly_followup:
+            lines.append(assembly_phase_issue(component_analysis, saved_parts))
+        if saved_parts:
+            lines.append("Manifest part tersimpan (cocokkan dengan analisis): " + json.dumps(saved_parts, ensure_ascii=False))
+    elif preserve_existing:
         lines.extend(
             [
                 "Ada perubahan CAD yang berhasil. WAJIB lanjutkan dari model/dokumen yang sudah ada; "
@@ -258,7 +300,7 @@ def _build_retry_context(
             "yang perlu dipertahankan; setelah inspeksi dokumen aktif, pemodelan baru boleh dimulai bila perlu."
         )
 
-    return "\n".join(lines), resume_tasks, source_message, bool(successful_mutations)
+    return "\n".join(lines), resume_tasks, source_message, preserve_existing
 
 
 def resolve_image_mime_type(filename: str, content_type: str | None = None) -> str:
@@ -403,6 +445,7 @@ class AppState:
         self.genai_clients: list[genai.Client] = []
         self.gemini_tools: list[types.Tool] = []
         self.mcp_tools: list[Any] = []
+        self.folder_picker_open = False
         self.tool_count: int = 0
         self.is_connected: bool = False
         self.active_turn_cancel: asyncio.Event | None = None
@@ -857,7 +900,7 @@ async def try_connect_mcp(
                     state.gemini_tools = build_gemini_tools(part_tools)
                     state.tool_count = len(part_tools)
                     state.is_connected = True
-                    print(f"[OK] MCP terhubung: {state.tool_count} Part Modeling tools dimuat.")
+                    print(f"[OK] MCP terhubung: {state.tool_count} CAD tools dimuat.")
                     ready_event.set()
                     await stop_event.wait()
         except asyncio.CancelledError:
@@ -945,6 +988,7 @@ def ensure_fresh_chat_on_startup() -> None:
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     install_safe_stdio()
+    storage.clear_active_project_folder()
     # 1. Startup: Inisialisasi pool klien Gemini (fail-fast: attempts=1, timeout=30s)
     api_keys = parse_gemini_api_keys()
     if api_keys:
@@ -1036,7 +1080,7 @@ def pick_folder_native(initial_dir: str | None = None) -> str | None:
         root.withdraw()
         root.attributes("-topmost", True)
         folder = filedialog.askdirectory(
-            title="Pilih Folder Proyek S.I.G.E.R. CAD",
+            title="Pilih folder penyimpanan model — S.I.G.E.R. CAD",
             initialdir=initial_dir or os.getcwd(),
         )
         root.destroy()
@@ -1113,6 +1157,13 @@ async def get_quota():
     )
 
 
+@app.get("/api/capabilities")
+async def get_capabilities():
+    from capabilities import capability_report
+    return JSONResponse(content={**capability_report(t.name for t in state.mcp_tools),
+                                 "mcp_connected": state.is_connected}, headers=NO_CACHE_HEADERS)
+
+
 @app.get("/api/state")
 async def get_app_state():
     active_folder = storage.get_active_project_folder()
@@ -1140,9 +1191,10 @@ async def get_app_state():
     nr9_keys = parse_ninerouter_api_keys()
     _, nr9_host, nr9_port, nr9_dashboard_url = parse_ninerouter_endpoint(nr9_cfg["base_url"])
     nr9_running = is_tcp_port_open(nr9_host, nr9_port, timeout=0.3)
-    nr9_models = await fetch_ninerouter_models_async(timeout=3.5)
+    nr9_models = await fetch_ninerouter_models_async(timeout=0.5)
     return JSONResponse(
         content={
+            "app_version": APP_VERSION,
             "mcp_connected": state.is_connected,
             "tool_count": state.tool_count,
             "active_project_folder": active_folder,
@@ -1221,22 +1273,47 @@ async def start_ninerouter():
     )
 
 
+def require_project_folder() -> str:
+    folder = storage.get_active_project_folder()
+    if not folder or not Path(folder).is_dir():
+        raise HTTPException(status_code=409, detail="Pilih folder penyimpanan model sebelum menggunakan chat.")
+    return folder
+
+
+def require_folder_change_idle() -> None:
+    if state.is_busy or state.folder_picker_open:
+        raise HTTPException(status_code=409, detail="Tunggu proses yang sedang berjalan sebelum mengganti folder.")
+
+
+@app.post("/api/session/start")
+async def start_project_session():
+    # A fresh task-pane page must not inherit a previous SOLIDWORKS session's destination.
+    require_folder_change_idle()
+    storage.clear_active_project_folder()
+    return {"active_project_folder": None}
+
+
 @app.post("/api/folder/pick")
 async def pick_folder():
-    current_active = storage.get_active_project_folder()
-    selected_folder = await asyncio.to_thread(pick_folder_native, current_active)
-    if selected_folder:
-        proj = storage.set_active_project_folder(selected_folder)
-        # Jika belum ada chat di folder baru, buatkan 1 chat awal
-        chats = storage.list_chats(selected_folder)
-        if not chats:
-            storage.create_chat(selected_folder, title="Desain CAD Baru")
+    require_folder_change_idle()
+    state.folder_picker_open = True
+    try:
+        current_active = storage.get_active_project_folder()
+        selected_folder = await asyncio.to_thread(pick_folder_native, current_active)
+        if selected_folder:
+            if not Path(selected_folder).is_dir():
+                raise HTTPException(status_code=400, detail="Folder penyimpanan tidak ditemukan.")
+            storage.set_active_project_folder(selected_folder)
+            if not storage.list_chats(selected_folder):
+                storage.create_chat(selected_folder, title="Desain CAD Baru")
         return await get_app_state()
-    return await get_app_state()
+    finally:
+        state.folder_picker_open = False
 
 
 @app.post("/api/folder/set")
 async def set_folder(payload: dict[str, str]):
+    require_folder_change_idle()
     folder_path = payload.get("folder")
     if not folder_path or not Path(folder_path).is_dir():
         raise HTTPException(status_code=400, detail="Path direktori tidak valid atau tidak ditemukan.")
@@ -1249,6 +1326,7 @@ async def set_folder(payload: dict[str, str]):
 
 @app.post("/api/chats")
 async def create_chat(payload: dict[str, Any] = {}):
+    require_project_folder()
     title = payload.get("title")
     tier = normalize_tier(payload.get("tier", "medium"))
     new_chat = storage.create_chat(title=title, tier=tier)
@@ -1292,8 +1370,13 @@ async def stream_chat(
     provider: str = Form("gemini"),
     model: str | None = Form(None),
     retry_from_message_id: str | None = Form(None),
+    assembly_mode: str | None = Form(None),
+    assembly_followup: str | None = Form(None),
     images: list[UploadFile] | None = File(None),
 ):
+    active_folder = require_project_folder()
+    if state.folder_picker_open:
+        raise HTTPException(status_code=409, detail="Selesaikan pemilihan folder terlebih dahulu.")
     if state.is_busy:
         raise HTTPException(
             status_code=409,
@@ -1308,6 +1391,41 @@ async def stream_chat(
         chat, project = storage.get_chat_with_project(chat_id)
         if not chat:
             raise HTTPException(status_code=404, detail="Chat ID tidak ditemukan.")
+        chat_folder = (project or {}).get("folder_path")
+        if not chat_folder or os.path.normcase(str(Path(chat_folder).resolve())) != os.path.normcase(str(Path(active_folder).resolve())):
+            raise HTTPException(status_code=409, detail="Folder chat ini berbeda dari folder aktif. Pilih kembali folder proyek yang sesuai.")
+        if assembly_mode is None and chat.get("assembly_choice_pending"):
+            typed_choice = message.casefold().strip(" .!?")
+            if typed_choice in {"ya", "iya", "yes"}:
+                assembly_mode = "assembly"
+            elif typed_choice in {"tidak", "nggak", "enggak", "no"}:
+                assembly_mode = "unified"
+        if assembly_mode is not None:
+            if assembly_mode not in ASSEMBLY_MODES or not chat.get("assembly_choice_pending"):
+                raise HTTPException(status_code=422, detail="Pilihan assembly tidak valid atau tidak sedang diminta.")
+        if assembly_followup is None and chat.get("assembly_followup_pending"):
+            assembly_followup = {"selesai": "finish", "buat bom": "bom", "buat exploded view": "exploded",
+                                 "buat keduanya": "both"}.get(message.casefold().strip(" .!?"))
+        if assembly_followup is not None:
+            if (assembly_followup not in ASSEMBLY_FOLLOWUPS or not chat.get("assembly_followup_pending")
+                    or not chat.get("assembly_completed") or images or assembly_mode is not None):
+                raise HTTPException(status_code=422, detail="Pilihan lanjutan belum tersedia atau tidak valid.")
+        continuation = message.casefold().strip(" .!?") in {
+            "lanjut", "lanjutkan", "teruskan", "continue", "coba lagi", "retry",
+        }
+        reuse_design = bool(assembly_mode or assembly_followup or retry_from_message_id or continuation or message.startswith("[Konfirmasi Desain]")) and not images
+        component_analysis = chat.get("component_analysis") if reuse_design else None
+        saved_assembly_progress = chat.get("assembly_progress") if reuse_design else None
+        effective_assembly_mode = (assembly_mode or chat.get("assembly_mode")) if reuse_design else None
+        if not component_analysis:
+            effective_assembly_mode = None
+        if effective_assembly_mode not in ASSEMBLY_MODES:
+            effective_assembly_mode = None
+        effective_followup = assembly_followup
+        if effective_followup is None and (retry_from_message_id or continuation):
+            effective_followup = chat.get("assembly_followup_action")
+        if effective_followup:
+            effective_assembly_mode = "assembly"
         prior_messages = list(chat.get("messages", []))
         retry_context: str | None = None
         resume_plan_tasks: list[dict[str, str]] = []
@@ -1320,10 +1438,14 @@ async def stream_chat(
                 resume_plan_tasks,
                 retry_source_message,
                 resume_existing_model,
-            ) = _build_retry_context(prior_messages, retry_from_message_id)
+            ) = _build_retry_context(
+                prior_messages, retry_from_message_id, assembly_mode=effective_assembly_mode,
+                component_analysis=component_analysis, assembly_progress=saved_assembly_progress,
+                assembly_followup=effective_followup,
+            )
             message = RETRY_MESSAGE
 
-        if not state.is_connected or not state.session:
+        if effective_followup != "finish" and (not state.is_connected or not state.session):
             # Coba sambungkan ulang sekali lagi
             active_project_folder = project.get("folder_path") if project else storage.get_active_project_folder()
             connected = await try_connect_mcp(
@@ -1375,6 +1497,24 @@ async def stream_chat(
                     detail="Pesan teks atau setidaknya satu gambar harus disertakan.",
                 )
 
+        if not reuse_design:
+            chat["component_analysis"] = None
+            chat["assembly_progress"] = {"parts": []}
+            chat["assembly_mode"] = None
+            chat["assembly_choice_pending"] = False
+            chat["assembly_followup_pending"] = False
+            chat["assembly_followup_action"] = None
+            chat["assembly_completed"] = False
+            storage.save()
+        if assembly_followup is not None:
+            chat["assembly_followup_action"] = assembly_followup
+            chat["assembly_followup_pending"] = False
+            storage.save()
+        if assembly_mode is not None:
+            chat["assembly_mode"] = assembly_mode
+            chat["assembly_choice_pending"] = False
+            storage.save()
+
         # Simpan pesan user ke data sesi
         storage.add_message(
             chat_id=chat_id,
@@ -1415,7 +1555,7 @@ async def stream_chat(
 
         normalized_tier = normalize_tier(tier)
         normalized_provider = normalize_provider(provider)
-        if normalized_provider == "ninerouter":
+        if normalized_provider == "ninerouter" and effective_followup != "finish":
             await ensure_ninerouter_running_async(wait_ready_seconds=3.5)
         if chat.get("tier") != normalized_tier:
             storage.update_chat(chat_id, tier=normalized_tier)
@@ -1457,16 +1597,50 @@ async def stream_chat(
                 has_images=bool(multimodal_parts),
                 retry_context=retry_context,
                 resume_plan_tasks=resume_plan_tasks,
-                resume_existing_model=resume_existing_model,
+                resume_existing_model=resume_existing_model or bool(effective_followup),
                 chat_memo=existing_chat_memo,
+                assembly_mode=effective_assembly_mode,
+                component_analysis=component_analysis,
+                require_component_analysis=True,
+                assembly_progress=saved_assembly_progress,
+                assembly_followup=effective_followup,
             ):
                 ev_type = ev.get("event")
                 ev_data = ev.get("data", {})
+                if (ev_type == "done" and ev_data.get("status") == "completed"
+                        and effective_assembly_mode == "assembly" and effective_followup is None):
+                    chat["assembly_completed"] = True
+                    chat["assembly_followup_pending"] = True
+                    chat["assembly_followup_action"] = None
+                    storage.save()
+                    question = assembly_followup_choice()
+                    tool_events_record.append({"event": "clarification", "data": question})
+                    yield {"event": "clarification", "data": json.dumps(question, ensure_ascii=False)}
+                elif ev_type == "done" and ev_data.get("status") == "completed" and effective_followup is not None:
+                    chat["assembly_followup_pending"] = False
+                    chat["assembly_followup_action"] = None
+                    storage.save()
+                if ev_type == "component_analysis":
+                    chat["component_analysis"] = ev_data
+                    chat["assembly_progress"] = {"parts": []}
+                    chat["assembly_mode"] = None
+                    chat["assembly_choice_pending"] = False
+                    storage.save()
+                elif ev_type == "assembly_progress":
+                    chat["assembly_progress"] = ev_data
+                    storage.save()
+                if ev_type == "clarification" and any(
+                    q.get("id") == "assembly_mode" for q in ev_data.get("questions", [])
+                ):
+                    chat["assembly_choice_pending"] = True
+                    storage.save()
 
                 if ev_type in (
                     "model",
                     "plan_update",
                     "clarification",
+                    "component_analysis",
+                    "assembly_progress",
                     "tool_start",
                     "tool_end",
                     "screenshot",
@@ -1504,16 +1678,21 @@ async def stream_chat(
                             final_text = f"{final_text.rstrip()}\n\n{badge}"
                     ev_data["text"] = final_text
                     ev_data["saved_part"] = saved_part_info
+                    feedback = build_completion_feedback(tool_events_record, ev_data)
+                    if feedback:
+                        ev_data["completion_feedback"] = feedback
                     tool_events_record.append(
                         {
                             "event": "turn_summary",
                             "data": {
                                 "status": ev_data.get("status", "completed"),
+                                "app_version": APP_VERSION,
                                 "hit_iteration_limit": bool(ev_data.get("hit_iteration_limit")),
                                 "iterations": ev_data.get("iterations"),
                                 "max_iterations": ev_data.get("max_iterations"),
                                 "total_duration_seconds": ev_data.get("total_duration_seconds"),
                                 "tools_called": ev_data.get("tools_called"),
+                                "completion_feedback": feedback,
                             },
                         }
                     )
@@ -1585,6 +1764,7 @@ async def stream_chat(
                         "event": "turn_summary",
                         "data": {
                             "status": fallback_status,
+                            "app_version": APP_VERSION,
                             "hit_iteration_limit": False,
                             "total_duration_seconds": total_dur,
                             "tools_called": len([e for e in tool_events_record if e.get("event") == "tool_start"]),

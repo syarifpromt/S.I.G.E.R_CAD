@@ -21,19 +21,6 @@
         </button>
       </div>
 
-      <div class="topbar-center">
-        <button id="btn-folder-pill" class="folder-pill" title="Pilih atau Ganti Folder Proyek">
-          <span class="folder-icon" aria-hidden="true">
-            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
-              <path d="M3 7.5A1.5 1.5 0 0 1 4.5 6H10l2 2h7.5A1.5 1.5 0 0 1 21 9.5v8a1.5 1.5 0 0 1-1.5 1.5h-15A1.5 1.5 0 0 1 3 17.5z"></path>
-              <path d="M3 10h18"></path>
-            </svg>
-          </span>
-          <span id="folder-pill-label" class="folder-label">Pilih Folder Proyek</span>
-          <span class="folder-change-hint">· Ganti</span>
-        </button>
-      </div>
-
       <div class="topbar-right">
         <button id="btn-toggle-width" class="icon-btn" title="Perlebar tampilan" aria-label="Perlebar tampilan" aria-pressed="false">
           <svg class="width-icon-expand" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
@@ -102,14 +89,14 @@
         <!-- Detected SLDPRT files -->
         <div class="sidebar-section">
           <div class="section-header-row">
-            <span class="section-title">FILE PART (.SLDPRT)</span>
+            <span class="section-title">FILE CAD & BOM</span>
             <div class="section-header-actions">
               <span id="sldprt-count-badge" class="badge">0</span>
-              <button id="btn-toggle-sldprt" class="section-toggle-btn" type="button" aria-expanded="false" title="Tampilkan atau sembunyikan daftar file part">Lihat ▾</button>
+              <button id="btn-toggle-sldprt" class="section-toggle-btn" type="button" aria-expanded="false" title="Tampilkan atau sembunyikan daftar file CAD">Lihat ▾</button>
             </div>
           </div>
           <div id="sldprt-file-list" class="sldprt-list collapsed">
-            <div class="empty-list-hint">Tidak ada file .SLDPRT</div>
+            <div class="empty-list-hint">Belum ada file CAD</div>
           </div>
         </div>
 
@@ -127,7 +114,7 @@
 
       <div class="sidebar-footer">
         <div class="sidebar-app-meta">
-          <span class="sidebar-version">S.I.G.E.R. CAD · v3.6.8</span>
+          <span class="sidebar-version">S.I.G.E.R. CAD · v4.0.5</span>
           <span class="sidebar-copyright">© 2026 Syarif Hidayatullah</span>
         </div>
       </div>
@@ -172,6 +159,18 @@
 
     <!-- Docked Composer Card -->
     <footer class="composer-card-wrapper">
+      <div class="composer-project-row">
+        <button id="btn-folder-pill" class="folder-pill" type="button" title="Pilih folder penyimpanan model" aria-label="Pilih folder penyimpanan model">
+          <span class="folder-icon" aria-hidden="true">
+            <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M3 7.5A1.5 1.5 0 0 1 4.5 6H10l2 2h7.5A1.5 1.5 0 0 1 21 9.5v8a1.5 1.5 0 0 1-1.5 1.5h-15A1.5 1.5 0 0 1 3 17.5z"></path>
+              <path d="M3 10h18"></path>
+            </svg>
+          </span>
+          <span id="folder-pill-label" class="visually-hidden">Pilih Folder Proyek</span>
+        </button>
+        <span id="folder-feedback" class="folder-feedback" role="status" aria-live="polite"></span>
+      </div>
       <div class="composer-card" id="composer-card">
         <!-- Compact Monochrome Model Popover (Opens upward, right-aligned) -->
         <div id="model-popover" class="model-popover" role="dialog" aria-label="Pengaturan Model" aria-hidden="true">
@@ -411,8 +410,9 @@
           id="chat-input"
           class="chat-textarea"
           rows="1"
+          readonly
           aria-label="Spesifikasi desain CAD"
-          placeholder="Jelaskan desain atau spesifikasi CAD yang ingin Anda buat..."
+          placeholder="Pilih folder penyimpanan untuk mulai membuat model..."
         ></textarea>
 
         <!-- Row 2: Slim Action Row -->

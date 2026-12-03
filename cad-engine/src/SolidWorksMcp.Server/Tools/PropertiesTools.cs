@@ -15,6 +15,15 @@ public sealed class PropertiesTools(SwSession session)
     private const string DocArg = "Document (handle, title or path); default: the target document.";
     private readonly PropertiesService _svc = new(session);
 
+    [McpServerTool(Name = "config_rename", Title = "Rename configuration", ReadOnly = false, Destructive = false, Idempotent = false, OpenWorld = false)]
+    [Description("Renames an existing part/assembly configuration. Checks duplicate names, preserves the active configuration, and verifies the resulting configuration list. Does not update external referencing documents.")]
+    public async Task<string> ConfigRename(
+        [Description("Existing configuration name; use config_list to inspect.")] string name,
+        [Description("New unique configuration name.")] string newName,
+        [Description(DocArg)] string? doc = null,
+        CancellationToken cancellationToken = default) =>
+        ResultJson.Serialize(await _svc.ConfigRenameAsync(doc, name, newName, cancellationToken));
+
     // ------------------------------------------------------------------ materials
 
     [McpServerTool(Name = "material_list", Title = "List materials", ReadOnly = true, Destructive = false, Idempotent = true, OpenWorld = false)]

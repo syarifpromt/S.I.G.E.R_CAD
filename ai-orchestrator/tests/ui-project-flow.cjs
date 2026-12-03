@@ -1,0 +1,98 @@
+// Offline DOM tests. Requires linkedom on NODE_PATH; no browser or SOLIDWORKS calls.
+const fs = require('fs');
+const path = require('path');
+const vm = require('vm');
+const assert = require('assert/strict');
+const {parseHTML} = require('linkedom');
+const root = path.resolve(__dirname, '..');
+const {window} = parseHTML(fs.readFileSync(path.join(root, 'ui/index.html'), 'utf8'));
+window.HTMLElement.prototype.scrollTo = function() {};
+Object.defineProperty(window.HTMLSelectElement.prototype, 'value', {
+  get() { return this.__value || this.querySelector('option')?.value || ''; },
+  set(value) { this.__value = value; },
+});
+let selectedFolder = 'C:/previous-project';
+let pickerSelection = null;
+let pickerWait = Promise.resolve();
+let pickCalls = 0;
+const requests = [];
+const feedback = {title:'Yang telah dikerjakan', documents:['Bracket <script>'],
+  items:['Membulatkan tepi model.'], saved_path:'C:/chosen/Bracket.SLDPRT'};
+const json = data => new Response(JSON.stringify(data), {headers:{'Content-Type':'application/json'}});
+const context = vm.createContext({window, document:window.document,
+  localStorage:{getItem:()=>null,setItem:()=>{}}, console, setTimeout, clearTimeout, setInterval, clearInterval,
+  requestAnimationFrame: callback=>callback(), FormData, URL, AbortController, TextDecoder, TextEncoder,
+  fetch:async (url, options) => {
+    requests.push(url);
+    if (url === '/api/session/start') { selectedFolder = null; return json({active_project_folder:null}); }
+    if (url === '/api/folder/pick') { pickCalls++; await pickerWait; if(pickerSelection) selectedFolder = pickerSelection; return json({}); }
+    if (url === '/api/chat/stream') {
+      return new Response(`event: done\ndata: ${JSON.stringify({status:'completed', text:'Model selesai.', completion_feedback:feedback})}\n\n`);
+    }
+    if (url === '/api/chats/review') return json({id:'review', messages:[]});
+    if (url === '/api/state') return json({active_project_folder:selectedFolder, active_project_name:'Chosen',
+      active_chat_id:selectedFolder ? 'review':null, is_busy:false,
+      chats:selectedFolder ? [{id:'review',title:'Desain'}]:[], sldprt_files:[]});
+    throw new Error(`Unexpected request: ${url}`);
+  },
+});
+let source = fs.readFileSync(path.join(root, 'ui/app.js'), 'utf8');
+source = source.slice(0, source.indexOf('  // Start app on DOM ready')) +
+  'window.review={state,el,initializeProjectSession,setupEventListeners,sendMessage,renderMessages,updateSendStopButton};})();';
+vm.runInContext(source, context);
+const r = window.review;
+const settle = () => new Promise(resolve => setTimeout(resolve, 20));
+const event = (type, extras={}) => Object.assign(new window.Event(type, {bubbles:true,cancelable:true}), extras);
+(async()=>{
+  r.setupEventListeners();
+  r.state.activeProjectFolder = selectedFolder;
+  r.state.projectSessionPromise = r.initializeProjectSession();
+  await r.state.projectSessionPromise;
+  assert.equal(r.state.activeProjectFolder, null);
+  assert.equal(r.state.activeChatId, null);
+  assert.equal(r.el.chatInput.readOnly, true);
+  assert(!requests.includes('/api/chats'));
+  assert.equal(r.el.btnFolderPill.closest('.composer-card-wrapper') !== null, true);
+  assert.equal(window.document.querySelector('.topbar #btn-folder-pill'), null);
+  assert(r.el.folderPillLabel.classList.contains('visually-hidden'));
+
+  let releasePicker;
+  pickerWait = new Promise(resolve => { releasePicker = resolve; });
+  const click = event('pointerdown');
+  r.el.chatInput.dispatchEvent(click);
+  r.el.chatInput.dispatchEvent(event('focus'));
+  await settle();
+  assert.equal(click.defaultPrevented, true);
+  assert.equal(pickCalls, 1, 'focus and pointerdown must not open duplicate native dialogs');
+  assert.equal(r.el.chatInput.readOnly, true);
+  releasePicker(); await settle();
+  assert.equal(r.state.activeProjectFolder, null);
+  assert.equal(r.el.chatInput.readOnly, true);
+
+  pickerWait = Promise.resolve();
+  pickerSelection = 'C:/chosen';
+  r.el.chatInput.dispatchEvent(event('keydown', {key:'a'}));
+  await settle();
+  assert.equal(r.state.activeProjectFolder, 'C:/chosen');
+  assert.equal(r.el.chatInput.readOnly, false);
+  assert(r.el.btnFolderPill.title.includes('C:/chosen'));
+  assert(r.el.btnFolderPill.classList.contains('has-folder'));
+  r.el.chatInput.value = 'Buat bracket';
+  assert.equal(await r.sendMessage(), true);
+  assert.equal(window.document.querySelectorAll('.completion-feedback').length, 1);
+  assert(window.document.querySelector('.completion-feedback').textContent.includes('Membulatkan tepi model.'));
+  assert.equal(window.document.querySelector('.completion-feedback script'), null);
+
+  r.renderMessages([{role:'assistant',text:'Selesai.',tool_events:[{event:'turn_summary',data:{status:'completed',completion_feedback:feedback}}]}]);
+  assert.equal(window.document.querySelectorAll('.completion-feedback').length, 1);
+  assert(window.document.querySelector('.completion-output').textContent.includes('C:/chosen/Bracket.SLDPRT'));
+  r.renderMessages([{role:'assistant',text:'Belum selesai.',tool_events:[{event:'turn_summary',data:{status:'error',completion_feedback:feedback}}]}]);
+  assert.equal(window.document.querySelector('.completion-feedback'), null);
+
+  r.state.activeProjectFolder = null;
+  pickerSelection = null;
+  const sentBefore = requests.filter(url=>url === '/api/chat/stream').length;
+  assert.equal(await r.sendMessage(), false);
+  assert.equal(requests.filter(url=>url === '/api/chat/stream').length, sentBefore);
+  console.log('PASS: fresh session, icon placement, mandatory folder, cancellation, single dialog, typing unlock, no implicit chat/stream, live/history feedback, escaped text.');
+})().catch(error=>{console.error(error);process.exit(1);});

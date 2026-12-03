@@ -26,6 +26,7 @@ _OPTIONAL_STR_ARG_KEYS = frozenset({
 })
 
 _ENTITY_REF_KEYS = frozenset({
+    "a", "b", "c", "d",  # assembly mate entities
     "on",
     "base",
     "axis",
@@ -54,6 +55,8 @@ def _clean_entity_filter_dict(raw_filter: dict[str, Any]) -> dict[str, Any]:
     """Buang field kosong hasil strict-schema padding (\"\", [], 0 pada ukuran filter) dan normalisasi ofFace."""
     cleaned: dict[str, Any] = {}
     for k, v in raw_filter.items():
+        if k in {"reason", "explanation", "comment", "description"}:
+            continue
         if v is None or v == "" or v == []:
             continue
         if (
@@ -105,6 +108,8 @@ def _clean_entity_ref_dict(raw_ref: dict[str, Any]) -> dict[str, Any]:
     """Bersihkan EntityRef dari string kosong atau filter kosong."""
     cleaned: dict[str, Any] = {}
     for k, v in raw_ref.items():
+        if k in {"reason", "explanation", "comment", "description"}:
+            continue
         if v is None or v == "" or v == []:
             continue
         if k == "expect" and isinstance(v, (int, float)) and v <= 0:
