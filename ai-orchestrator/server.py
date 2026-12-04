@@ -21,6 +21,7 @@ import traceback
 import urllib.error
 import urllib.request
 import uuid
+import anyio
 from contextlib import asynccontextmanager
 from datetime import datetime, timezone
 from pathlib import Path
@@ -68,13 +69,14 @@ from orchestrator import (
 )
 from storage import UPLOADS_DIR, storage
 from host_session import get_solidworks_session_id
+from clarification_answers import pending_questions, collect_answers, merge_answers, recover_answers, answers_context, clarification_complete, question_key
 from completion_feedback import build_completion_feedback
 from assembly_workflow import (ASSEMBLY_MODES, ASSEMBLY_FOLLOWUPS, assembly_followup_choice,
                                assembly_phase_issue, base_assembly_task_title, unique_saved_components)
 
 load_dotenv(dotenv_path=BASE_DIR / ".env")
 
-APP_VERSION = "4.0.11"
+APP_VERSION = "4.0.22"
 
 IMAGE_MIME_BY_SUFFIX = {
     ".png": "image/png",
@@ -343,6 +345,26 @@ LOCAL_SHUTDOWN_HOSTS = {"127.0.0.1", "::1", "::ffff:127.0.0.1", "localhost"}
 _SAFE_LOG_LOCK = threading.Lock()
 
 
+class TurnEventSourceResponse(EventSourceResponse):
+    """Release the turn even if the connection fails before the iterator starts."""
+
+    def __init__(self, *args, turn_cancel, on_close, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.turn_cancel = turn_cancel
+        self.on_close = on_close
+
+    async def __call__(self, scope, receive, send):
+        try:
+            await super().__call__(scope, receive, send)
+        finally:
+            self.turn_cancel.set()
+            try:
+                with anyio.CancelScope(shield=True):
+                    await self.body_iterator.aclose()
+            finally:
+                self.on_close()
+
+
 def get_backend_log_path() -> Path:
     local_app_data = os.environ.get("LOCALAPPDATA", "").strip()
     base_dir = Path(local_app_data) if local_app_data else Path(tempfile.gettempdir())
@@ -444,6 +466,7 @@ class AppState:
         self.mcp_session_cm = None
         self._mcp_owner_task: asyncio.Task | None = None
         self._mcp_owner_stop: asyncio.Event | None = None
+        self._mcp_connect_lock = asyncio.Lock()
         self.session: ClientSession | None = None
         self.genai_clients: list[genai.Client] = []
         self.gemini_tools: list[types.Tool] = []
@@ -850,6 +873,13 @@ async def try_connect_mcp(
     timeout: float = 6.0,
     active_project_folder: str | None = None,
 ) -> bool:
+    # State polling and a submitted prompt may discover the disconnect together.
+    # Only one caller may replace the owner task; the others reuse its session.
+    async with state._mcp_connect_lock:
+        return await _connect_mcp(timeout, active_project_folder)
+
+
+async def _connect_mcp(timeout: float, active_project_folder: str | None) -> bool:
     """Mencoba menghubungkan ke MCP Server solidworks-mcp.exe di dedicated owner task agar anyio cancel scope aman."""
     if state.is_connected and state.session:
         return True
@@ -858,7 +888,7 @@ async def try_connect_mcp(
         state.is_connected = False
         return False
 
-    await close_mcp_connection()
+    await close_mcp_connection(cancel_active_turn=False)
 
     ready_event = asyncio.Event()
     stop_event = asyncio.Event()
@@ -902,20 +932,20 @@ async def try_connect_mcp(
         await asyncio.wait_for(ready_event.wait(), timeout=timeout)
     except asyncio.TimeoutError:
         print(f"[WARN] Gagal menghubungkan MCP Server: timeout setelah {timeout:.0f}s")
-        await close_mcp_connection()
+        await close_mcp_connection(cancel_active_turn=False)
         return False
 
     if connect_error or not state.is_connected:
         if connect_error:
             print(f"[WARN] Gagal menghubungkan MCP Server (timeout/error): {connect_error[0]}")
-        await close_mcp_connection()
+        await close_mcp_connection(cancel_active_turn=False)
         return False
     return True
 
 
-async def close_mcp_connection() -> None:
+async def close_mcp_connection(*, cancel_active_turn: bool = True) -> None:
     """Batalkan giliran aktif dan tutup sesi/subprocess MCP secara bersih dan idempoten."""
-    if state.active_turn_cancel:
+    if cancel_active_turn and state.active_turn_cancel:
         state.active_turn_cancel.set()
 
     owner_task = getattr(state, "_mcp_owner_task", None)
@@ -1324,6 +1354,7 @@ async def get_chat_detail(chat_id: str):
 
 @app.delete("/api/chats/{chat_id}")
 async def delete_chat(chat_id: str):
+    require_folder_change_idle()
     success = storage.delete_chat(chat_id)
     if not success:
         raise HTTPException(status_code=404, detail="Sesi chat tidak ditemukan.")
@@ -1342,6 +1373,7 @@ async def stop_execution():
 async def stream_chat(
     chat_id: str = Form(...),
     message: str = Form(""),
+    design_answers: str | None = Form(None),
     prompt: str | None = Form(None),
     tier: str = Form("medium"),
     provider: str = Form("gemini"),
@@ -1380,18 +1412,24 @@ async def stream_chat(
         if assembly_mode is not None:
             if assembly_mode not in ASSEMBLY_MODES or not chat.get("assembly_choice_pending"):
                 raise HTTPException(status_code=422, detail="Pilihan assembly tidak valid atau tidak sedang diminta.")
-        if assembly_followup is None and chat.get("assembly_followup_pending"):
+        if assembly_followup is None and chat.get("assembly_completed"):
             assembly_followup = {"selesai": "finish", "buat bom": "bom", "buat exploded view": "exploded",
                                  "buat keduanya": "both"}.get(message.casefold().strip(" .!?"))
         if assembly_followup is not None:
-            if (assembly_followup not in ASSEMBLY_FOLLOWUPS or not chat.get("assembly_followup_pending")
+            if (assembly_followup not in ASSEMBLY_FOLLOWUPS
                     or not chat.get("assembly_completed") or images or assembly_mode is not None):
                 raise HTTPException(status_code=422, detail="Pilihan lanjutan belum tersedia atau tidak valid.")
         continuation = message.casefold().strip(" .!?") in {
             "lanjut", "lanjutkan", "teruskan", "continue", "coba lagi", "retry",
         }
-        drawing_question_pending = ((chat.get("component_analysis") or {}).get("drawing_reading") or {}).get("status") == "needs_clarification"
-        reuse_design = bool(assembly_mode or assembly_followup or retry_from_message_id or continuation or drawing_question_pending or message.startswith("[Konfirmasi Desain]")) and not images
+        drawing_question_pending = (((chat.get("component_analysis") or {}).get("drawing_reading") or {}).get("status") == "needs_clarification"
+                                    and not clarification_complete(chat))
+        active_questions = pending_questions(chat)
+        reuse_design = bool(assembly_mode or assembly_followup or retry_from_message_id or continuation or drawing_question_pending or active_questions or message.startswith("[Konfirmasi Desain]")) and not images
+        try:
+            incoming_answers = collect_answers(message, active_questions, design_answers) if design_answers is not None or (reuse_design and not assembly_mode and not assembly_followup) else []
+        except ValueError as invalid_answer:
+            raise HTTPException(status_code=422, detail=str(invalid_answer)) from invalid_answer
         component_analysis = chat.get("component_analysis") if reuse_design else None
         saved_assembly_progress = chat.get("assembly_progress") if reuse_design else None
         effective_assembly_mode = (assembly_mode or chat.get("assembly_mode")) if reuse_design else None
@@ -1411,6 +1449,11 @@ async def stream_chat(
             # an assembly-mode confirmation alone still reuses the accepted reading.
             component_analysis = None
         prior_messages = list(chat.get("messages", []))
+        design_start = chat.get("design_start_message_id")
+        if reuse_design and design_start:
+            start_index = next((index for index, item in enumerate(prior_messages) if item.get("id") == design_start), None)
+            if start_index is not None:
+                prior_messages = prior_messages[start_index:]
         retry_context: str | None = None
         resume_plan_tasks: list[dict[str, str]] = []
         retry_source_message: dict[str, Any] | None = None
@@ -1487,6 +1530,9 @@ async def stream_chat(
                 )
 
         if not reuse_design:
+            chat["design_answers"] = []
+            chat["design_clarification"] = {"state": "reading", "questions": []}
+            chat["pending_design_questions"] = []
             chat["thread_receipts"] = []
             chat["component_analysis"] = None
             chat["assembly_progress"] = {"parts": []}
@@ -1506,12 +1552,26 @@ async def stream_chat(
             storage.save()
 
         # Simpan pesan user ke data sesi
-        storage.add_message(
+        if reuse_design:
+            chat["design_answers"] = merge_answers(recover_answers(chat), incoming_answers)
+            if incoming_answers or design_answers is not None:
+                answered = {question_key(row["question"]) for row in chat["design_answers"]}
+                chat["pending_design_questions"] = [q for q in active_questions if question_key(q["question"]) not in answered]
+                if clarification_complete(chat):
+                    chat.setdefault("design_clarification", {})["state"] = "resolved"
+        # Old cards remain history only; no pending form can block the AI again.
+        chat["pending_design_questions"] = []
+        chat["assembly_choice_pending"] = False
+        chat["assembly_followup_pending"] = False
+        user_message = storage.add_message(
             chat_id=chat_id,
             role="user",
             text=message,
             images=saved_image_urls,
         )
+        if not reuse_design and user_message and user_message.get("id"):
+            chat["design_start_message_id"] = user_message["id"]
+            storage.save()
 
         # 2. Rekonstruksi riwayat percakapan untuk LLM Gemini
         history_contents: list[types.Content] = []
@@ -1534,7 +1594,7 @@ async def stream_chat(
                 parts.append(types.Part.from_text(text=msg["text"]))
 
             # Muat file gambar user dari disk jika ada
-            if msg.get("images") and role == "user":
+            if reuse_design and msg.get("images") and role == "user":
                 for img_url in msg["images"]:
                     img_file = UPLOADS_DIR / Path(img_url).name
                     if img_file.is_file():
@@ -1547,6 +1607,8 @@ async def stream_chat(
                 history_contents.append(types.Content(role=role, parts=parts))
 
         # Pastikan pesan terakhir user menyertakan teks + gambar multimodal baru
+        if reuse_design and chat.get("design_answers") and not effective_followup:
+            history_contents.append(types.Content(role="user", parts=[types.Part.from_text(text=answers_context(chat["design_answers"]))]))
         user_turn_parts = [types.Part.from_text(text=message)] + multimodal_parts
         history_contents.append(types.Content(role="user", parts=user_turn_parts))
 
@@ -1568,7 +1630,19 @@ async def stream_chat(
             state.is_busy = False
             state.active_turn_cancel = None
 
+    turn_cancel = state.active_turn_cancel
+
+    def release_turn():
+        if state.active_turn_cancel is turn_cancel:
+            state.is_busy = False
+            state.active_turn_cancel = None
+
+    async def run_turn(**kwargs):
+        async for event in execute_cad_turn(**kwargs):
+            yield event
+
     async def event_publisher():
+        nonlocal effective_assembly_mode
         turn_started_at = time.monotonic()
         accumulated_assistant_text = ""
         tool_events_record: list[dict[str, Any]] = []
@@ -1579,7 +1653,7 @@ async def stream_chat(
         try:
             if state.active_turn_cancel and state.active_turn_cancel.is_set():
                 return
-            async for ev in execute_cad_turn(
+            async for ev in run_turn(
                 client=state.genai_clients,
                 session=state.session,
                 gemini_tools=state.gemini_tools,
@@ -1605,6 +1679,8 @@ async def stream_chat(
                 assembly_progress=saved_assembly_progress,
                 assembly_followup=effective_followup,
                 thread_receipts=chat.get("thread_receipts", []) if reuse_design else [],
+                clarification_resolved=bool(reuse_design and clarification_complete(chat)),
+                autonomous_design=True,
             ):
                 ev_type = ev.get("event")
                 ev_data = ev.get("data", {})
@@ -1616,21 +1692,26 @@ async def stream_chat(
                 if (ev_type == "done" and ev_data.get("status") == "completed"
                         and effective_assembly_mode == "assembly" and effective_followup is None):
                     chat["assembly_completed"] = True
-                    chat["assembly_followup_pending"] = True
+                    chat["assembly_followup_pending"] = False
                     chat["assembly_followup_action"] = None
                     storage.save()
-                    question = assembly_followup_choice()
-                    tool_events_record.append({"event": "clarification", "data": question})
-                    yield {"event": "clarification", "data": json.dumps(question, ensure_ascii=False)}
                 elif ev_type == "done" and ev_data.get("status") == "completed" and effective_followup is not None:
                     chat["assembly_followup_pending"] = False
                     chat["assembly_followup_action"] = None
                     storage.save()
                 if ev_type == "component_analysis":
                     chat["component_analysis"] = ev_data
+                    if ev_data.get('autonomous'):
+                        effective_assembly_mode = ev_data.get('assembly_mode')
+                        chat['design_clarification'] = {'state': 'autonomous', 'questions': []}
+                    resolved_reading = ev_data.get("drawing_reading") or {}
+                    if resolved_reading.get("clarification_complete"):
+                        chat.setdefault("design_clarification", {}).update(state="resolved",
+                            answer_applications=resolved_reading.get("answer_applications", []),
+                            answer_receipt=resolved_reading.get("answer_receipt", []))
                     if not reuse_design:
                         chat["assembly_progress"] = {"parts": []}
-                        chat["assembly_mode"] = None
+                        chat["assembly_mode"] = effective_assembly_mode if ev_data.get('autonomous') else None
                     chat["assembly_choice_pending"] = False
                     storage.save()
                 elif ev_type == "thread_verification":
@@ -1638,6 +1719,12 @@ async def stream_chat(
                     storage.save()
                 elif ev_type == "assembly_progress":
                     chat["assembly_progress"] = ev_data
+                    storage.save()
+                if ev_type == "clarification":
+                    chat["pending_design_questions"] = [q for q in ev_data.get("questions", [])
+                        if q.get("id") not in {"assembly_mode", "assembly_followup"}]
+                    if chat["pending_design_questions"]:
+                        chat["design_clarification"] = {"state": "waiting_answers", "questions": chat["pending_design_questions"]}
                     storage.save()
                 if ev_type == "clarification" and any(
                     q.get("id") == "assembly_mode" for q in ev_data.get("questions", [])
@@ -1722,7 +1809,7 @@ async def stream_chat(
                                 ev_data["assistant_message_id"] = assistant_message.get("id")
                             memo_text = build_compact_chat_memo(
                                 previous_memo=existing_chat_memo,
-                                user_prompt=prompt,
+                                user_prompt=message,
                                 tool_events=tool_events_record,
                                 saved_part=saved_part_info,
                                 done_data=ev_data,
@@ -1749,7 +1836,7 @@ async def stream_chat(
                     "data": json.dumps(ev_data, ensure_ascii=False),
                 }
 
-        except asyncio.CancelledError:
+        except (asyncio.CancelledError, GeneratorExit):
             client_disconnected = True
             if state.active_turn_cancel:
                 state.active_turn_cancel.set()
@@ -1764,69 +1851,69 @@ async def stream_chat(
                 "data": json.dumps({"error": error_message}, ensure_ascii=False),
             }
         finally:
-            # === ALWAYS send done event in finally block to unstick Stop button ===
-            if not done_sent:
-                fallback_status = (
-                    "stopped"
-                    if (state.active_turn_cancel and state.active_turn_cancel.is_set()) or client_disconnected
-                    else "error"
-                )
-                total_dur = round(time.monotonic() - turn_started_at, 1)
-                tool_events_record.append(
-                    {
+            try:
+                if not done_sent:
+                    fallback_status = (
+                        "stopped"
+                        if (state.active_turn_cancel and state.active_turn_cancel.is_set()) or client_disconnected
+                        else "error"
+                    )
+                    total_dur = round(time.monotonic() - turn_started_at, 1)
+                    tool_events_record.append({
                         "event": "turn_summary",
                         "data": {
                             "status": fallback_status,
                             "app_version": APP_VERSION,
                             "hit_iteration_limit": False,
                             "total_duration_seconds": total_dur,
-                            "tools_called": len([e for e in tool_events_record if e.get("event") == "tool_start"]),
+                            "tools_called": sum(e.get("event") == "tool_start" for e in tool_events_record),
                         },
-                    }
-                )
-                if not client_disconnected:
-                    final_text = accumulated_assistant_text or "Sesi CAD berakhir sebelum ringkasan akhir tersedia."
+                    })
+                    final_text = accumulated_assistant_text or (
+                        "Proses dihentikan. Progres yang sudah tercatat dipertahankan untuk dilanjutkan."
+                        if fallback_status == "stopped"
+                        else "Sesi CAD berakhir sebelum ringkasan akhir tersedia."
+                    )
                     if saved_part_info:
-                        badge = f"✓ Tersimpan: {saved_part_info.get('filename', '')}"
+                        badge = f"? Tersimpan: {saved_part_info.get('filename', '')}"
                         if badge not in final_text:
                             final_text = f"{final_text.rstrip()}\n\n{badge}"
-                    print(f"[STREAM] Sending fallback done event (done was not sent by generator)")
                     assistant_message_id = None
                     if storage.get_chat(chat_id):
                         try:
                             assistant_message = storage.add_message(
-                                chat_id=chat_id,
-                                role="assistant",
-                                text=final_text,
+                                chat_id=chat_id, role="assistant", text=final_text,
                                 tool_events=tool_events_record,
                             )
                             if assistant_message:
                                 assistant_message_id = assistant_message.get("id")
                         except Exception as save_err:
-                            print(f"[STREAM] Gagal menyimpan balasan assistant: {save_err}")
-                            yield {
-                                "event": "error",
-                                "data": json.dumps({"error": f"Gagal menyimpan balasan assistant: {save_err}"}, ensure_ascii=False),
-                            }
-                    else:
-                        print(f"[STREAM] Chat {chat_id} sudah dihapus; penyimpanan balasan dilewati.")
-                    yield {
-                        "event": "done",
-                        "data": json.dumps({
-                            "text": final_text,
-                            "tools_called": len([e for e in tool_events_record if e.get("event") == "tool_start"]),
-                            "saved_part": saved_part_info,
-                            "status": fallback_status,
-                            "total_duration_seconds": total_dur,
-                            "assistant_message_id": assistant_message_id,
-                        }, ensure_ascii=False),
-                    }
-            state.is_busy = False
-            state.active_turn_cancel = None
-            print("[STREAM] Event publisher finalizado.")
+                            error = redact_api_keys(f"Gagal menyimpan balasan assistant: {save_err}")
+                            print(f"[STREAM] {error}")
+                            if not client_disconnected:
+                                yield {"event": "error", "data": json.dumps({"error": error}, ensure_ascii=False)}
+                    # A closed async generator must never yield (GeneratorExit).
+                    # The history receipt above still preserves partial progress.
+                    if not client_disconnected:
+                        yield {
+                            "event": "done",
+                            "data": json.dumps({
+                                "text": final_text,
+                                "tools_called": sum(e.get("event") == "tool_start" for e in tool_events_record),
+                                "saved_part": saved_part_info,
+                                "status": fallback_status,
+                                "total_duration_seconds": total_dur,
+                                "assistant_message_id": assistant_message_id,
+                            }, ensure_ascii=False),
+                        }
+            finally:
+                release_turn()
+                print("[STREAM] Event publisher selesai.")
 
-    return EventSourceResponse(
+    return TurnEventSourceResponse(
         event_publisher(),
+        turn_cancel=turn_cancel,
+        on_close=release_turn,
         ping=10,
         headers={
             "Cache-Control": "no-cache",

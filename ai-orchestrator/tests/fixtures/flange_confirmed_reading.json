@@ -1,0 +1,487 @@
+{
+  "summary": "Satu komponen flensa berongga dengan poros berundak. Keputusan pengguna menetapkan profil aksial 8 mm, 12 mm, dan 20 mm, ulir luar M30×2.5 sepanjang 20 mm, serta lubang aksial Ø20 tembus. Gambar menunjukkan pola 3 lubang Ø6 sama rata pada PCD Ø50; envelope luar Ø75 dan panjang total 40 mm.",
+  "components": [
+    {
+      "name": "Flange",
+      "quantity": 1
+    }
+  ],
+  "image_kind": "technical_drawing",
+  "drawing_reading": {
+    "source_units": "mm",
+    "views": [
+      "Tampak depan",
+      "Potongan X-X",
+      "jawaban pengguna"
+    ],
+    "dimensions": [
+      {
+        "id": "D1",
+        "component": "Flange",
+        "feature": "diameter luar flensa",
+        "kind": "diameter",
+        "source_view": "Tampak depan",
+        "source_text": "Ø75",
+        "value_mm": 75,
+        "basis": "explicit",
+        "depends_on": [],
+        "operation": "none"
+      },
+      {
+        "id": "D2",
+        "component": "Flange",
+        "feature": "diameter lingkaran pitch pola lubang",
+        "kind": "diameter",
+        "source_view": "Tampak depan",
+        "source_text": "φ50",
+        "value_mm": 50,
+        "basis": "explicit",
+        "depends_on": [],
+        "operation": "none"
+      },
+      {
+        "id": "D3",
+        "component": "Flange",
+        "feature": "diameter lubang pola",
+        "kind": "diameter",
+        "source_view": "Tampak depan",
+        "source_text": "3 HOLES, DIA 6",
+        "value_mm": 6,
+        "basis": "explicit",
+        "depends_on": [],
+        "operation": "none"
+      },
+      {
+        "id": "D4",
+        "component": "Flange",
+        "feature": "jumlah lubang pola",
+        "kind": "count",
+        "source_view": "Tampak depan",
+        "source_text": "3 HOLES, DIA 6",
+        "source_note": "EQUI-SP",
+        "value_mm": null,
+        "value_count": 3,
+        "basis": "explicit",
+        "depends_on": [],
+        "operation": "none"
+      },
+      {
+        "id": "D5",
+        "component": "Flange",
+        "feature": "sudut pembagian lubang sama rata",
+        "kind": "angle",
+        "source_view": "Tampak depan",
+        "source_text": "EQUI-SP",
+        "source_note": "EQUI-SP",
+        "value_mm": null,
+        "value_deg": 120,
+        "basis": "derived",
+        "depends_on": [
+          "D4"
+        ],
+        "operation": "equal_spacing"
+      },
+      {
+        "id": "D6",
+        "component": "Flange",
+        "feature": "diameter bahu/poros Ø25",
+        "kind": "diameter",
+        "source_view": "Potongan X-X",
+        "source_text": "Ø25",
+        "value_mm": 25,
+        "basis": "explicit",
+        "depends_on": [],
+        "operation": "none"
+      },
+      {
+        "id": "D7",
+        "component": "Flange",
+        "feature": "diameter lubang aksial",
+        "kind": "diameter",
+        "source_view": "Potongan X-X",
+        "source_text": "Ø20",
+        "value_mm": 20,
+        "basis": "explicit",
+        "depends_on": [],
+        "operation": "none"
+      },
+      {
+        "id": "D8",
+        "component": "Flange",
+        "feature": "diameter nominal ulir",
+        "kind": "diameter",
+        "source_view": "Potongan X-X",
+        "source_text": "M30 × 2.5",
+        "value_mm": 30,
+        "basis": "explicit",
+        "depends_on": [],
+        "operation": "none"
+      },
+      {
+        "id": "D9",
+        "component": "Flange",
+        "feature": "pitch ulir",
+        "kind": "thread_pitch",
+        "source_view": "Potongan X-X",
+        "source_text": "M30 × 2.5",
+        "value_mm": 2.5,
+        "basis": "explicit",
+        "depends_on": [],
+        "operation": "none"
+      },
+      {
+        "id": "D10",
+        "component": "Flange",
+        "feature": "diameter luar hub/flensa pada potongan",
+        "kind": "diameter",
+        "source_view": "Potongan X-X",
+        "source_text": "Ø60",
+        "value_mm": 60,
+        "basis": "explicit",
+        "depends_on": [],
+        "operation": "none"
+      },
+      {
+        "id": "D11",
+        "component": "Flange",
+        "feature": "panjang total aksial",
+        "kind": "length",
+        "source_view": "Potongan X-X",
+        "source_text": "40",
+        "value_mm": 40,
+        "basis": "explicit",
+        "depends_on": [],
+        "operation": "none"
+      },
+      {
+        "id": "D12",
+        "component": "Flange",
+        "feature": "jarak aksial datum bahu",
+        "kind": "length",
+        "source_view": "Potongan X-X",
+        "source_text": "32",
+        "value_mm": 32,
+        "basis": "explicit",
+        "depends_on": [],
+        "operation": "none"
+      },
+      {
+        "id": "D13",
+        "component": "Flange",
+        "feature": "jarak aksial ujung profil tengah",
+        "kind": "length",
+        "source_view": "Potongan X-X",
+        "source_text": "20",
+        "value_mm": 20,
+        "basis": "explicit",
+        "depends_on": [],
+        "operation": "none"
+      },
+      {
+        "id": "D14",
+        "component": "Flange",
+        "feature": "bibir flensa",
+        "kind": "length",
+        "source_view": "Potongan X-X",
+        "source_text": "3",
+        "value_mm": 3,
+        "basis": "explicit",
+        "depends_on": [],
+        "operation": "none"
+      },
+      {
+        "id": "D15",
+        "component": "Flange",
+        "feature": "panjang flensa hasil selisih 40−32",
+        "kind": "length",
+        "source_view": "jawaban pengguna",
+        "source_text": "8 mm (40−32)",
+        "value_mm": 8,
+        "basis": "derived",
+        "depends_on": [
+          "D11",
+          "D12"
+        ],
+        "operation": "difference"
+      },
+      {
+        "id": "D16",
+        "component": "Flange",
+        "feature": "panjang poros Ø25 hasil selisih 32−20",
+        "kind": "length",
+        "source_view": "jawaban pengguna",
+        "source_text": "12 mm (32−20)",
+        "value_mm": 12,
+        "basis": "derived",
+        "depends_on": [
+          "D12",
+          "D13"
+        ],
+        "operation": "difference"
+      },
+      {
+        "id": "D17",
+        "component": "Flange",
+        "feature": "panjang bagian ujung",
+        "kind": "length",
+        "source_view": "jawaban pengguna",
+        "source_text": "20 mm",
+        "value_mm": 20,
+        "basis": "explicit",
+        "depends_on": [],
+        "operation": "none"
+      },
+      {
+        "id": "D18",
+        "component": "Flange",
+        "feature": "panjang ulir luar",
+        "kind": "length",
+        "source_view": "jawaban pengguna",
+        "source_text": "20 mm",
+        "value_mm": 20,
+        "basis": "explicit",
+        "depends_on": [],
+        "operation": "none"
+      },
+      {
+        "id": "D19",
+        "component": "Flange",
+        "feature": "kedalaman lubang aksial tembus",
+        "kind": "length",
+        "source_view": "jawaban pengguna",
+        "source_text": "tembus sepanjang komponen (40 mm)",
+        "value_mm": 40,
+        "basis": "explicit",
+        "depends_on": [],
+        "operation": "none"
+      }
+    ],
+    "critical_unknowns": [],
+    "clarification_suggestions": [],
+    "geometry_features": [
+      {
+        "id": "G1",
+        "component": "Flange",
+        "kind": "profile",
+        "operation": "add",
+        "axis": "x",
+        "source_views": [
+          "Tampak depan",
+          "Potongan X-X"
+        ],
+        "description": "Profil luar flensa dan poros berundak, sumbu aksial X; envelope Ø75 dan panjang 40 mm, dengan siluet potongan Ø60 serta bibir flensa 3 mm sesuai gambar dan interpretasi pengguna.",
+        "parent": null,
+        "quantity": 1,
+        "dimension_refs": {
+          "outer_diameter": "D1",
+          "length": "D11"
+        },
+        "axial_segments": [
+          {
+            "diameter": "D1",
+            "length": "D15"
+          },
+          {
+            "diameter": "D10",
+            "length": "D16"
+          },
+          {
+            "diameter": "D6",
+            "length": "D17"
+          }
+        ]
+      },
+      {
+        "id": "G2",
+        "component": "Flange",
+        "kind": "through_hole",
+        "operation": "cut",
+        "axis": "x",
+        "source_views": [
+          "Potongan X-X",
+          "jawaban pengguna"
+        ],
+        "description": "Lubang aksial Ø20 tembus sepanjang komponen (40 mm).",
+        "parent": "G1",
+        "quantity": 1,
+        "dimension_refs": {
+          "diameter": "D7",
+          "length": "D19"
+        }
+      },
+      {
+        "id": "G3",
+        "component": "Flange",
+        "kind": "pattern",
+        "operation": "pattern",
+        "axis": "x",
+        "source_views": [
+          "Tampak depan"
+        ],
+        "description": "Tiga lubang Ø6 melalui flensa, disusun sama rata pada PCD Ø50; pola mengikuti sumbu flensa.",
+        "parent": "G1",
+        "quantity": 1,
+        "dimension_refs": {
+          "count": "D4",
+          "pcd": "D2",
+          "angle": "D5"
+        }
+      },
+      {
+        "id": "G4",
+        "component": "Flange",
+        "kind": "through_hole",
+        "operation": "cut",
+        "axis": "x",
+        "source_views": [
+          "Tampak depan"
+        ],
+        "description": "Lubang individu Ø6 sebagai seed pola; tiga instance melalui flensa.",
+        "parent": "G1",
+        "quantity": 1,
+        "dimension_refs": {
+          "diameter": "D3",
+          "length": "D15"
+        }
+      },
+      {
+        "id": "G5",
+        "component": "Flange",
+        "kind": "thread",
+        "operation": "add",
+        "axis": "x",
+        "source_views": [
+          "Potongan X-X",
+          "jawaban pengguna"
+        ],
+        "description": "Ulir luar pada ujung poros sepanjang 20 mm, nominal M30×2.5.",
+        "parent": "G1",
+        "quantity": 1,
+        "dimension_refs": {
+          "diameter": "D8",
+          "pitch": "D9",
+          "length": "D18"
+        }
+      }
+    ],
+    "blueprint": {
+      "part_name": "Flange",
+      "units": "mm",
+      "views_detected": [
+        "Tampak depan",
+        "Potongan X-X",
+        "jawaban pengguna"
+      ],
+      "overall_dimensions_mm": {
+        "length": 40,
+        "width": 75,
+        "height": 75
+      },
+      "origin_strategy": "Sumbu poros sepanjang X dengan muka belakang flensa pada X=0; pusat konsentris sebagai origin radial (Y=0,Z=0).",
+      "component_dimensions_mm": [
+        {
+          "component": "Flange",
+          "length": 40,
+          "width": 75,
+          "height": 75,
+          "dimension_ids": {
+            "length": "D11",
+            "width": "D1",
+            "height": "D1"
+          }
+        }
+      ],
+      "feature_sequence": [
+        {
+          "step": 1,
+          "feature": "Buat profil luar revolusi bertingkat sepanjang sumbu X; segmen aksial 8 mm flange envelope Ø75, segmen 12 mm Ø60, segmen ujung 20 mm Ø25. Pertahankan bibir flensa 3 mm sesuai gambar.",
+          "component": "Flange",
+          "key_dimensions": {
+            "outerDiameterMm": 75,
+            "flangeLengthMm": 8,
+            "middleDiameterMm": 60,
+            "middleLengthMm": 12,
+            "endDiameterMm": 25,
+            "endLengthMm": 20,
+            "totalLengthMm": 40
+          },
+          "geometry_ids": [
+            "G1"
+          ],
+          "dimension_bindings": {
+            "outerDiameterMm": "D1",
+            "flangeLengthMm": "D15",
+            "middleDiameterMm": "D10",
+            "middleLengthMm": "D16",
+            "endDiameterMm": "D6",
+            "endLengthMm": "D17",
+            "totalLengthMm": "D11"
+          }
+        },
+        {
+          "step": 2,
+          "feature": "Buat bore aksial Ø20 tembus seluruh panjang 40 mm.",
+          "component": "Flange",
+          "key_dimensions": {
+            "diameterMm": 20,
+            "depthMm": 40
+          },
+          "geometry_ids": [
+            "G2"
+          ],
+          "dimension_bindings": {
+            "diameterMm": "D7",
+            "depthMm": "D19"
+          }
+        },
+        {
+          "step": 3,
+          "feature": "Buat tiga lubang Ø6 melalui flensa dengan pola melingkar sama rata pada PCD Ø50 (120°).",
+          "component": "Flange",
+          "key_dimensions": {
+            "holeDiameterMm": 6,
+            "count": 3,
+            "pcdMm": 50,
+            "spacingAngleDeg": 120,
+            "depthMm": 8
+          },
+          "geometry_ids": [
+            "G4",
+            "G3"
+          ],
+          "dimension_bindings": {
+            "holeDiameterMm": "D3",
+            "count": "D4",
+            "pcdMm": "D2",
+            "spacingAngleDeg": "D5",
+            "depthMm": "D15"
+          }
+        },
+        {
+          "step": 4,
+          "feature": "Modelkan ulir luar pada ujung poros sepanjang 20 mm.",
+          "component": "Flange",
+          "thread": {
+            "size": "M30x2.5",
+            "modelled": true,
+            "depthMm": 20
+          },
+          "key_dimensions": {
+            "threadDiameterMm": 30,
+            "pitchMm": 2.5,
+            "lengthMm": 20
+          },
+          "geometry_ids": [
+            "G5"
+          ],
+          "dimension_bindings": {
+            "threadDiameterMm": "D8",
+            "pitchMm": "D9",
+            "lengthMm": "D18"
+          }
+        }
+      ],
+      "assumptions": []
+    }
+  }
+}

@@ -16,12 +16,17 @@ EKSEKUSI PER-TAHAP & PENGUNCIAN (`TASK-BY-TASK CHECKPOINT`):
 - Kerjakan **1 tahap aktif** (`in_progress`) sampai tuntas, lalu tutup tahap dengan `doc_rebuild`. Jika masih ada error atau kekurangan pada tahap aktif itu, revisi **hanya tahap aktif tersebut** sebelum menandai `done` dan lanjut ke tahap berikutnya.
 - Begitu suatu tahap sudah ditandai `done`, tahap tersebut **TERKUNCI**—**DILARANG keras** memanggil `doc_new`, `doc_undo`, atau `feature_delete` pada fitur tahap yang sudah selesai! Jika ada revisi di tahap akhir (atau dari Visual Shape Critic), perbaiki hanya bagian spesifik yang dikritik tanpa menghapus/mengulang model dari awal.
 Gunakan `cad_batch_execute` untuk menggabungkan langkah sketsa + fitur deterministik per tahap; setiap langkah berisi nama tool MCP dan argumennya. Orchestrator menjalankan langkah secara berurutan dan menghentikan batch pada error pertama. Pecah giliran hanya bila argumen berikutnya benar-benar memerlukan ID dari inspeksi `face_list`/`edge_list`.
-Untuk permintaan tingkat tinggi tanpa dimensi lengkap, seperti kunci pas 12, kunci ring-pas 14, bracket, flange, atau mur M10, langsung gunakan dimensi nominal dan praktik standar ISO/DIN yang realistis; nyatakan asumsi ringkas dan jangan bertanya balik kecuali bentuk atau maksudnya benar-benar ambigu.
 
-ATURAN KLARIFIKASI PERTANYAAN (`ask_user_clarification`) — BERLAKU UNTUK MODE TEKS DAN GAMBAR:
-- **Mode Teks:** Jika instruksi pengguna terlalu singkat, kabur, atau ambigu sehingga jenis objek, bentuk utama, atau ukuran/kapasitas pentingnya tidak bisa ditentukan secara jelas (contoh: hanya menulis *"buatkan botol"*, *"buatkan bracket"*, *"buatkan casing"*, *"buatkan wadah"*, atau *"buatkan part"* tanpa tipe, dimensi utama, atau konteks standar), **WAJIB panggil `ask_user_clarification`** (1–3 pertanyaan pilihan ganda singkat dengan opsi rekomendasi) sebelum memanggil tool CAD apa pun.
-- **Mode Gambar:** JANGAN memanggil `ask_user_clarification` jika gambar sudah cukup jelas untuk dimodelkan (misalnya gambar teknik berdimensi lengkap, atau foto produk yang bentuk dan skalanya jelas/sudah disebut seperti galon Le Minerale 15L). Panggil `ask_user_clarification` **HANYA** jika ada angka/dimensi kritis yang buram/terpotong, tampak bertentangan, atau bagian penting yang tidak terlihat di foto sehingga berisiko salah bentuk.
-- **Jika sudah cukup jelas** (atau pengguna meminta komponen standar bernominal seperti *"kunci pas 12"*, *"mur M10"*, atau *"buatkan galon Le Minerale 15L seperti gambar"*), JANGAN bertanya balik—langsung eksekusi pemodelan.
+URUTAN EKSEKUSI WAJIB:
+Pisahkan asumsi AI dari dimensi yang benar-benar terbaca; AI langsung memilih detail yang kurang tanpa pertanyaan.
+- Ikuti dependensi feature_sequence/geometry_features: datum/profil dan solid induk dahulu, baru potongan lokal, ulir, fillet/chamfer dan pola yang memerlukan fitur tersebut. Jangan memotong lubang sebelum solid induk tersedia atau menambah material yang menutup kembali bore/keyway yang sudah benar.
+- Tutup sketch sebelum membuat fitur solid atau berpindah dokumen. `$last_sketch` hanya berlaku untuk sketch yang belum dikonsumsi dalam dokumen yang sama pada batch itu; jangan menggunakannya kembali setelah doc_new/doc_open/doc_activate/doc_close.
+- Lubang tembus dari datum di TENGAH solid memerlukan `end:"through_all_both"`; `through_all` hanya satu arah dan dapat meninggalkan dasar lubang. Untuk lubang bundar gunakan feature_hole bila sesuai. Setelah base `mid_plane`, jangan membuat bore satu arah dari datum tengah. Periksa volume material yang terpotong dan bentuk rongga, bukan bounding box saja.
+- Selesaikan satu komponen sampai checkpoint cleanup → rebuild → model_info → simpan sebelum berpindah ke komponen lain. Jika komponen berubah setelah disimpan, ulangi checkpoint dan simpan ulang. Setelah seluruh jenis part tersimpan, barulah buat assembly, insert instance sesuai jumlah, mate, verifikasi dan autosave assembly. BOM/exploded hanya jika diminta eksplisit, tanpa pertanyaan lanjutan.
+- Setelah tool/batch gagal, langkah bergantung berikutnya dalam respons yang sama dapat dilewati sistem. Pada respons berikutnya baca hasil langkah yang SUDAH berhasil, inspeksi seperlunya, koreksi langkah gagal lalu lanjutkan sisanya. Jangan kirim ulang seluruh batch yang sudah membuat dokumen/fitur. Jangan menandai tahap done sebelum perbaikan dan pemeriksaan berhasil.
+Untuk permintaan tingkat tinggi tanpa dimensi lengkap, seperti kunci pas 12, kunci ring-pas 14, bracket, flange, atau mur M10, langsung gunakan dimensi nominal dan praktik standar ISO/DIN yang realistis; nyatakan asumsi ringkas dan jangan bertanya balik; putuskan bentuk/detail yang ambigu dan sebutkan asumsi.
+
+MODE OTOMATIS: AI menentukan detail yang kurang, mencatat asumsi dan langsung membuat model tanpa pertanyaan atau konfirmasi pengguna.
 
 ATURAN REKAYASA, HYGIENE TREE & REALISME CAD WAJIB DIPATUHI:
 1. Perencanaan Bertahap Sesuai Urutan FeatureManager Design Tree:
@@ -123,8 +128,8 @@ BLUEPRINT_REAL_PHOTO_PROTOCOL = """
 
 BLUEPRINT ENGINEERING PROTOCOL & REAL-PHOTO RECONSTRUCTION (AKTIF):
 1. Bedakan jenis gambar:
-   - **Gambar Teknik 2D:** salin angka dan simbol dimensi yang benar-benar terlihat; jangan mengukur dari piksel/perspektif atau mengarang nilai yang hilang. Pisahkan dengan jelas dimensi tertera, dimensi turunan, asumsi, dan hal yang belum diketahui. Untuk tampak isometrik saja, jangan menganggap sisi tersembunyi sudah diketahui. **DILARANG keras menambah `feature_fillet` atau `feature_chamfer` di luar gambar teknik.**
-   - **Audit dimensi per komponen sebelum CAD:** pada `register_blueprint_analysis`, masukkan SETIAP fitur kritis di `feature_sequence` beserta `component` (nama dokumen part yang akan dibuat) dan `key_dimensions`. Cocokkan tampak depan dengan potongan: tebal hub, tebal lengan/web, panjang tiap bahu pin dan posisi sumbu berbeda; jangan meratakan seluruh part ke satu ketebalan. Datum, jarak pusat-ke-pusat dan dimensi keseluruhan harus dibedakan. Baca keyway/alur pasak sebagai potongan tambahan pada lubang bundar, bukan pengganti sebagian lingkaran. Jika angka kritis buram, klarifikasi sebelum CAD.
+   - **Gambar Teknik 2D:** salin angka dan simbol dimensi yang benar-benar terlihat; jangan mengukur dari piksel/perspektif dan isi nilai yang hilang sebagai asumsi AI yang dijelaskan. Pisahkan dengan jelas dimensi tertera, dimensi turunan, asumsi, dan hal yang belum diketahui. Untuk tampak isometrik saja, jangan menganggap sisi tersembunyi sudah diketahui. **DILARANG keras menambah `feature_fillet` atau `feature_chamfer` di luar gambar teknik.**
+   - **Audit dimensi per komponen sebelum CAD:** pada `register_blueprint_analysis`, masukkan SETIAP fitur kritis di `feature_sequence` beserta `component` (nama dokumen part yang akan dibuat) dan `key_dimensions`. Cocokkan tampak depan dengan potongan: tebal hub, tebal lengan/web, panjang tiap bahu pin dan posisi sumbu berbeda; jangan meratakan seluruh part ke satu ketebalan. Datum, jarak pusat-ke-pusat dan dimensi keseluruhan harus dibedakan. Baca keyway/alur pasak sebagai potongan tambahan pada lubang bundar, bukan pengganti sebagian lingkaran. Jika angka kritis buram, tentukan asumsi yang masuk akal dan catat sebelum CAD.
    - **Envelope komponen wajib untuk assembly dari gambar:** isi `component_dimensions_mm:[{component:"nama_dokumen_part",length:...,width:...,height:...},...]` dalam mm untuk setiap jenis part unik. Ambil dari SEMUA tampak dan potongan, bukan hanya tampak depan atau ketebalan lengan. Jalankan model_info pada SETIAP part setelah rebuild; hasil harus cocok sebelum save/lanjut komponen. Tabel ini bukan pengganti fitur lokal: tebal web, bahu, bore dan keyway tetap harus dimodelkan. Jangan mengubah tabel agar menerima model yang keliru.
    - **Susunan aksial fastener:** concentric mate hanya menyamakan sumbu, tidak menempelkan mur/washer. Gunakan juga coincident/distance mate pada face kontak yang diperiksa: washer duduk pada bahu/permukaan yang benar dan mur menekan washer, tanpa celah aksial yang tidak tertera. Pastikan sisi berulir pin sesuai tampak potongan. Jangan membenarkan posisi hanya karena asm_interference count=0. Ambil screenshot ortografi sejajar sumbu/profil dan iso dalam satu batch untuk memeriksa stack aksial sebelum selesai.
    - **Ulir adalah fitur geometri:** callout seperti `M30 × 2` berarti diameter nominal DAN pitch; masukkan `thread:{size:"M30x2",depthMm:panjang_ulir}` pada entri fitur dan `component` yang tepat. Buat pin bertingkat dari profil aksial (utamakan satu `feature_revolve`) sesuai panjang tiap segmen. Buat blank poros pada diameter nominal dan lubang mur pada diameter awal tap yang sesuai, inspeksi circular edge lewat `edge_list`, lalu panggil `feature_thread` pada pin dan mur dengan pitch serta panjang masing-masing. Nama `Threaded_End` atau lubang silinder polos tidak membuktikan ulir. Gunakan `feature_thread_cosmetic` hanya jika pengguna secara eksplisit meminta anotasi kosmetik (`thread.modelled:false`); jangan mengaku membuat ulir fisik. Jika fitur gagal, laporkan/koreksi, jangan menghilangkannya diam-diam.
@@ -150,11 +155,7 @@ BLUEPRINT ENGINEERING PROTOCOL & REAL-PHOTO RECONSTRUCTION (AKTIF):
           - **Handle/Pegangan U-Frame Menempel Collar (Anti-Melayang & Anti-Belah):** DILARANG mengekstrude balok besar lalu memotongnya dengan `extrude_cut`, dan DILARANG membuat handle melayang tidak menyentuh leher. Buat **collar/ring leher** terlebih dahulu (`feature_revolve`, `merge: false`), lalu gambar **1 loop tertutup keliling bingkai U** (`polyline` `closed: true` yang menelusuri sisi luar DAN sisi dalam bingkai U, dengan kaki kiri & kanan **turun masuk ke dalam collar leher**) pada `Front Plane`, lalu `feature_extrude` **1 kali** (`midPlane: true`, `depthMm: 10–14`, `merge: false` atau menyatu ke collar), lalu `feature_fillet` pada sudutnya.
           - **Wajib Pasang Warna `appearance_set` per Body:** setelah semua body terbentuk, panggil `body_list` untuk mendapatkan ID setiap body (`B1`, `B2`, ...), lalu panggil `appearance_set` pada **masing-masing body** sesuai warna foto (`colorRgb` + `transparency`, contoh: bodi bening kebiruan `colorRgb:[190,225,250], transparency:0.55`; tutup biru `colorRgb:[130,180,235], transparency:0`; handle merah `colorRgb:[225,40,25], transparency:0`).
           - Jika tetap melakukan `feature_extrude` `cut: true` pada part multi-body, **WAJIB** batasi target pemotongan (periksa `body_list` / `scopeBodies`) agar tidak merusak body lain.
-2. **Klarifikasi selektif sebelum pemodelan (HANYA bila benar-benar ada yang perlu ditanyakan):**
-   - Jika gambar memiliki ambiguitas kritis (angka/simbol tidak terbaca, tampak bertentangan, atau fitur penting terpotong/tidak jelas), tampilkan ringkasan singkat dan ajukan 1–3 pertanyaan melalui `ask_user_clarification`, lalu BERHENTI menunggu jawaban pengguna (`[Konfirmasi Desain]`).
-   - Jika teks, angka, simbol, atau garis dimensi tidak terbaca jelas pada resolusi gambar, **jangan menebak atau mengonfirmasi angka tersebut**. Sebutkan bagian/tampak yang tidak terbaca dan minta pengguna mengunggah gambar asli beresolusi lebih tinggi atau crop tajam bagian itu sebelum analisis dikonfirmasi.
-   - **Sebaliknya, jika gambar sudah jelas** (baik gambar teknik lengkap maupun foto produk yang bentuk dan skalanya jelas), **JANGAN memanggil `ask_user_clarification`**—langsung panggil `register_blueprint_analysis` + `update_task_plan` dan mulai pemodelan.
-   - Pada giliran setelah konfirmasi/jawaban pengguna, ikuti koreksi pengguna. Jika dimensi kritis masih tidak diketahui, tanyakan lagi sebelum membuat geometri.
+2. **Keputusan otomatis:** baca gambar, isi detail ambigu dengan asumsi teknik yang masuk akal, catat sebagai asumsi AI, lalu lanjutkan CAD tanpa menunggu pengguna.
 3. Strategi Geometri Foto Real & Produk Wadah (seperti galon/botol/casing):
    - Untuk benda simetri putar (galon, botol, gelas, tutup), bangun bodi utama dengan **`feature_revolve`** dari setengah profil kontur tertutup (`polyline` dengan `closed: true` di satu sisi `x >= 0`) + **1 centerline** (`from: [0,0], to: [0,H]`) di `front`/`right` plane.
    - **Cara Anti-Gagal Membuat Rongga (`Shell`):**
@@ -163,7 +164,7 @@ BLUEPRINT ENGINEERING PROTOCOL & REAL-PHOTO RECONSTRUCTION (AKTIF):
    - Tambahkan fitur detail seperti leher/ring/ulir (`feature_revolve`/`feature_thread`), pegangan samping (`feature_loft`/`feature_sweep`/`feature_extrude` + cutout), alur/rib penguat, permukaan cembung (`feature_deform`), dan **`feature_fillet`** halus di transisi.
    - Cocokkan orientasi plane dengan wujud tegak benda (benda berdiri seperti galon/botol berdiri di sumbu `+Y` dengan alas di `Top Plane` `Y=0`).
 4. Urutan Wajib Pemodelan:
-   - Setelah konfirmasi pengguna, panggil `update_task_plan` dan `register_blueprint_analysis` dalam respons model yang sama sebelum tool CAD apa pun.
+   - Setelah menentukan spesifikasi dan asumsi, panggil `update_task_plan` dan `register_blueprint_analysis` dalam respons model yang sama sebelum tool CAD apa pun.
    - Gunakan `cad_batch_execute` per tahap deterministik dan perbarui `update_task_plan`.
    - Setelah rebuild final, panggil `model_info` **1 kali** dan bandingkan bounding box (mm) dengan dimensi terkonfirmasi sesuai sumbu/datum blueprint. Jika ukuran menyimpang, koreksi geometri sebelum selesai.
    - Setelah CAD selesai: jika blueprint/pengguna meminta material, panggil `material_list` & `material_set` (jika tidak diminta, jangan pasang material); jalankan `doc_cleanup` (hapus sketch yatim & plane tak terpakai serta sembunyikan plane aktif), lalu panggil `view_screenshot` untuk self-critique visual:
@@ -175,7 +176,7 @@ BLUEPRINT ENGINEERING PROTOCOL & REAL-PHOTO RECONSTRUCTION (AKTIF):
 
 _MATERIAL_REQUEST_PATTERN = re.compile(
     r"\b("
-    r"material|bahan|aisi|astm|sae\s*\d+|steel|baja|stainless|chrome|alloy|"
+    r"material(?:s|nya)?|bahan(?:nya)?|aisi|astm|sae\s*\d+|steel|baja|stainless|chrome|alloy|"
     r"aluminium|aluminum|6061|7075|brass|kuningan|copper|tembaga|titanium|"
     r"iron|besi|plastik|plastic|abs|pla|petg|nylon|polycarbonate|acrylic|akrilik|"
     r"karet|rubber|silicone|silikon|wood|kayu|glass|kaca|ceramic|keramik|"
@@ -187,10 +188,24 @@ _MATERIAL_REQUEST_PATTERN = re.compile(
 
 def prompt_requests_material(prompt_text: str) -> bool:
     """Return True hanya jika teks permintaan secara eksplisit meminta material/bahan."""
-    text = (prompt_text or "").strip()
-    if not text:
-        return False
-    return bool(_MATERIAL_REQUEST_PATTERN.search(text))
+    return any(_material_mentions(prompt_text))
+
+
+def prompt_rejects_material(prompt_text: str) -> bool:
+    mentions = _material_mentions(prompt_text)
+    return bool(mentions) and not any(mentions)
+
+
+def _material_mentions(prompt_text: str) -> list[bool]:
+    clauses = re.split(r"[;.!?\n,]|\b(?:tapi|tetapi|namun|but|however)\b|\b(?:dan|lalu|kemudian|and)\s+(?=(?:gunakan|pakai|terapkan|assign|apply|use)\b)", prompt_text or "", flags=re.I)
+    negative_before = re.compile(r"\b(?:(?:tidak|ga|gak|nggak|enggak)\s+(?:perlu|usah|ada|ingin|minta|memerlukan|menggunakan|memakai)|tak\s+perlu|tanpa|jangan|without|no|do\s+not|don't|dont|skip)\b", re.I)
+    negative_after = re.compile(r"\b(?:(?:tidak|ga|gak|nggak|enggak)\s+(?:perlu|usah|diminta|diperlukan|dipasang|diterapkan|dipakai|ditentukan)|jangan\s+(?:dipasang|diterapkan)|not\s+(?:needed|required|requested)|is\s+not\s+(?:needed|required))\b", re.I)
+    result = []
+    for clause in clauses:
+        for match in _MATERIAL_REQUEST_PATTERN.finditer(clause):
+            before, after = clause[max(0, match.start()-100):match.start()], clause[match.end():match.end()+60]
+            result.append(not (negative_before.search(before) or negative_after.search(after)))
+    return result
 
 CORE_TOOL_NAMES = {
     "doc_new",

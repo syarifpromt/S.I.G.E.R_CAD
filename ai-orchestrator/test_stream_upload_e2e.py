@@ -62,6 +62,9 @@ class StreamImageUploadE2ETests(unittest.IsolatedAsyncioTestCase):
                 yield event
 
         with ExitStack() as stack:
+            # Other storage methods below are faked; never flush the real singleton
+            # (which may contain an older snapshot than the running backend).
+            stack.enter_context(patch.object(server.storage, "save"))
             stack.enter_context(patch.object(server, "UPLOADS_DIR", Path(temp_dir)))
             stack.enter_context(patch.object(server.state, "is_connected", True))
             stack.enter_context(patch.object(server.state, "session", object()))

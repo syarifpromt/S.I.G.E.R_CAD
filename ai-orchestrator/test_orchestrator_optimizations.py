@@ -4090,7 +4090,7 @@ class TestNineRouterProvider(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(all(v == {"view": "iso", "zoomToFit": True} for v in view_sets))
         self.assertTrue(any(ev.get("event") == "done" for ev in events))
 
-    async def _run_visual_shape_critic_scenario(self, critic_results, *, reference_in_prior_turn=False):
+    async def _run_visual_shape_critic_scenario(self, critic_results, *, reference_in_prior_turn=False, unfinished=False, wrong_box=False):
         screenshot_bytes = b"\x89PNG\r\n\x1a\nvisual-critic"
 
         class VisualCriticSession:
@@ -4114,7 +4114,8 @@ class TestNineRouterProvider(unittest.IsolatedAsyncioTestCase):
                 if name == "doc_rebuild":
                     text = json.dumps({"errors": []})
                 elif name == "model_info":
-                    text = json.dumps({"box": {"size": [100, 50, 20]}, "bodyCount": 1})
+                    text = json.dumps({"box": {"size": [99 if wrong_box else 100, 50, 20]}, "bodyCount": 1,
+                                       "volumeMm3": 1000 * sum(call[0] == "feature_extrude" for call in self.calls)})
                 else:
                     text = json.dumps({"ok": True})
                 return SimpleNamespace(
@@ -4123,7 +4124,7 @@ class TestNineRouterProvider(unittest.IsolatedAsyncioTestCase):
                 )
 
         session = VisualCriticSession()
-        plan = [{"id": "model", "title": "Geometri dan verifikasi", "status": "done"}]
+        plan = [{"id": "model", "title": "Geometri dan verifikasi", "status": "in_progress" if unfinished else "done"}]
         initial_calls = [
             function_call(
                 "register_blueprint_analysis",
@@ -4238,10 +4239,22 @@ class TestNineRouterProvider(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(orchestrator._openai_messages_have_images(comparison_messages))
         comparison_text = "\n".join(str(message.get("content", "")) for message in comparison_messages)
         self.assertIn("required_features", comparison_text)
+        self.assertIn("native_model_info", comparison_text)
+        self.assertIn("answer_receipt", comparison_text)
+        self.assertIn("Ketiadaan label ukuran bukan cacat bentuk", comparison_text)
+        self.assertIn('"volumeMm3":1000', comparison_text)
+        self.assertIn('"volumeMm3":2000', str(critic_calls[1]))
         self.assertIn("Tab ujung bulat R7", comparison_text)
         self.assertIn("panjang total 56", comparison_text)
         done = next(event["data"] for event in events if event["event"] == "done")
         self.assertEqual(done["status"], "completed")
+
+    async def test_shape_review_runs_even_when_dimensions_and_plan_are_not_finished(self):
+        events, _, _, critic_calls = await self._run_visual_shape_critic_scenario(
+            ['{"match":true,"critical_issues":[],"fix_instruction":""}'], unfinished=True,wrong_box=True)
+        self.assertTrue(critic_calls, 'shape mismatch must not be hidden behind a failed dimension/task gate')
+        self.assertTrue(any(e['event']=='visual_review' for e in events))
+        self.assertNotEqual(next(e['data']['status'] for e in events if e['event']=='done'),'completed')
 
     async def test_visual_shape_critic_stops_after_two_revisions(self):
         mismatch = '{"match": false, "critical_issues": ["Tab terlalu pendek"], "fix_instruction": "Extend the tab by both end radii."}'
@@ -5322,6 +5335,10 @@ class SelectiveClarificationAndExactImageTests(unittest.IsolatedAsyncioTestCase)
 
         critic_messages_seen = []
 
+        async def offline_generate(*, client, contents, config, **kwargs):
+            # This test covers photo workflow, not persistent quota selection.
+            return await client.aio.models.generate_content(model="offline", contents=contents, config=config), "offline", 0
+
         async def fake_visual_critic(**kwargs):
             critic_messages_seen.append(kwargs["messages"])
             return (
@@ -5342,6 +5359,7 @@ class SelectiveClarificationAndExactImageTests(unittest.IsolatedAsyncioTestCase)
             with (
                 patch.object(orchestrator, "SCREENSHOTS_DIR", Path(temp_dir)),
                 patch.object(orchestrator, "generate_openai_completion", side_effect=fake_visual_critic),
+                patch.object(orchestrator, "generate_with_tier_fallback", offline_generate),
             ):
                 events = [
                     ev
@@ -5496,9 +5514,9 @@ class SelectiveClarificationAndExactImageTests(unittest.IsolatedAsyncioTestCase)
         self.assertEqual(done_ev["iterations"], 27)
         self.assertEqual(done_ev["max_iterations"], 100)
 
-    def test_prompts_enforce_selective_clarification_and_exact_photo_fidelity(self):
-        self.assertIn("ATURAN KLARIFIKASI PERTANYAAN", orchestrator.SYSTEM_PROMPT)
-        self.assertIn("Mode Teks:", orchestrator.SYSTEM_PROMPT)
+    def test_prompts_enforce_autonomous_design_and_exact_photo_fidelity(self):
+        self.assertIn("MODE OTOMATIS", orchestrator.SYSTEM_PROMPT)
+        self.assertNotIn('WAJIB panggil `ask_user_clarification`', orchestrator.SYSTEM_PROMPT)
         self.assertIn("ekstraksi siluet & fitur detail 1:1", orchestrator.BLUEPRINT_REAL_PHOTO_PROTOCOL)
         self.assertIn("Multi-Body, Anti-Split Handle & Warna Sesuai Foto", orchestrator.BLUEPRINT_REAL_PHOTO_PROTOCOL)
         self.assertIn("Handle/Pegangan U-Frame Menempel Collar", orchestrator.BLUEPRINT_REAL_PHOTO_PROTOCOL)

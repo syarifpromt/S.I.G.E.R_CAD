@@ -17,7 +17,9 @@ const preferences = new Map();
 let pickerSelection = null;
 let pickerWait = Promise.resolve();
 let pickCalls = 0;
+let chatCreationWait = Promise.resolve();
 const requests = [];
+const submittedForms = [];
 const feedback = {title:'Yang telah dikerjakan', documents:['Bracket <script>'],
   items:['Membulatkan tepi model.'], saved_path:'C:/chosen/Bracket.SLDPRT'};
 const json = data => new Response(JSON.stringify(data), {headers:{'Content-Type':'application/json'}});
@@ -33,7 +35,9 @@ const context = vm.createContext({window, document:window.document,
       return json({active_project_folder:selectedFolder,new_solidworks_session:reset});
     }
     if (url === '/api/folder/pick') { pickCalls++; await pickerWait; if(pickerSelection) selectedFolder = pickerSelection; return json({}); }
+    if (url === '/api/chats') { await chatCreationWait; return json({id:'review',title:'Desain'}); }
     if (url === '/api/chat/stream') {
+      submittedForms.push(options.body);
       return new Response(`event: done\ndata: ${JSON.stringify({status:'completed', text:'Model selesai.', completion_feedback:feedback})}\n\n`);
     }
     if (url === '/api/chats/review' || url === '/api/chats/older') return json({id:url.split('/').pop(), messages:[]});
@@ -45,7 +49,7 @@ const context = vm.createContext({window, document:window.document,
 });
 let source = fs.readFileSync(path.join(root, 'ui/app.js'), 'utf8');
 source = source.slice(0, source.indexOf('  // Start app on DOM ready')) +
-  'window.review={state,el,initializeProjectSession,loadChatDetail,setupEventListeners,sendMessage,renderMessages,updateSendStopButton};})();';
+  'window.review={state,el,initializeProjectSession,loadChatDetail,createNewChat,setupEventListeners,sendMessage,renderMessages,updateSendStopButton};})();';
 vm.runInContext(source, context);
 const r = window.review;
 const settle = () => new Promise(resolve => setTimeout(resolve, 20));
@@ -110,5 +114,34 @@ const event = (type, extras={}) => Object.assign(new window.Event(type, {bubbles
   const sentBefore = requests.filter(url=>url === '/api/chat/stream').length;
   assert.equal(await r.sendMessage(), false);
   assert.equal(requests.filter(url=>url === '/api/chat/stream').length, sentBefore);
+  r.renderMessages([{role:'assistant',text:'Pertanyaan lama',tool_events:[{event:'clarification',data:{questions:[{id:'old',question:'Ukuran?'}]}}]}]);
+  assert.equal(window.document.querySelector('.clarification-card'), null, 'old questions cannot render interactive cards');
+  r.state.activeProjectFolder = 'C:/chosen';
+  r.state.projectSessionReady = true;
+  r.state.activeChatId = 'review';
+  for (const flag of ['isGenerating', 'serverBusy']) {
+    r.state[flag] = true;
+    r.updateSendStopButton();
+    const before = requests.length;
+    const originalChat = r.state.activeChatId;
+    assert.equal(await r.createNewChat(), null);
+    await r.loadChatDetail('older');
+    assert.equal(requests.length, before, 'busy CAD must not switch or create chats');
+    assert.equal(r.state.activeChatId, originalChat);
+    assert.equal(r.el.btnNewChat.disabled, true);
+    r.state[flag] = false;
+  }
+  r.state.activeChatId = null;
+  r.el.chatInput.value = 'Buat pelat';
+  let finishCreation;
+  chatCreationWait = new Promise(resolve => { finishCreation = resolve; });
+  const beforeCreate = requests.filter(url=>url === '/api/chats').length;
+  const beforeSend = submittedForms.length;
+  const firstSend = r.sendMessage();
+  assert.equal(await r.sendMessage(), false);
+  finishCreation();
+  assert.equal(await firstSend, true);
+  assert.equal(requests.filter(url=>url === '/api/chats').length, beforeCreate + 1);
+  assert.equal(submittedForms.length, beforeSend + 1, 'double-send during chat creation starts exactly one turn');
   console.log('PASS: new host reset, refresh preserves folder/chat, icon placement, mandatory folder, cancellation, single dialog, typing unlock, no implicit chat/stream, live/history feedback, escaped text.');
 })().catch(error=>{console.error(error);process.exit(1);});

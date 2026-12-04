@@ -34,11 +34,23 @@ def crank_report():
                  "component_dimensions_mm": [{"component": "Crank", "length": 120, "width": 250, "height": 85,
                                               "dimension_ids": {"length": "D1", "width": "D6", "height": "D7"}}],
                  "feature_sequence": [{"step": 1, "feature": "Stepped crank: hub 85, web 25; bore cut last", "component": "Crank",
-                                       "key_dimensions": {"depthMm": 85, "webDepthMm": 25}}]}
+                                       "geometry_ids": ["G_outline", "G_hub", "G_web"],
+                                       "key_dimensions": {"depthMm": 85, "webDepthMm": 25, "diameterMm": 120,
+                                                          "bossDiameterMm": 80, "spacingMm": 150, "heightMm": 250},
+                                       "dimension_bindings": {"depthMm": "D7", "webDepthMm": "D8", "diameterMm": "D1",
+                                                              "bossDiameterMm": "D3", "spacingMm": "D2", "heightMm": "D6"}}]}
+    geometry = [
+        {"id": "G_outline", "kind": "profile", "dimension_refs": {"diameter": "D1", "outer_diameter": "D3", "spacing": "D2", "length": "D6"}},
+        {"id": "G_hub", "kind": "hub", "dimension_refs": {"diameter": "D1", "length": "D7"}},
+        {"id": "G_web", "kind": "web", "dimension_refs": {"thickness": "D8", "length": "D2"}},
+    ]
+    for feature in geometry:
+        feature.update(component="Crank", operation="add", axis="z", source_views=["front", "section X-X"],
+                       description="Crank with circular hubs and tapered web", parent=None, quantity=1)
     return {"summary": "Crank with two orthographic views", "components": [{"name": "Crank", "quantity": 1}],
             "image_kind": "technical_drawing", "drawing_reading": {
                 "source_units": "mm", "views": ["front", "section X-X"], "dimensions": dimensions,
-                "critical_unknowns": [], "blueprint": blueprint}}
+                "geometry_features": geometry, "critical_unknowns": [], "blueprint": blueprint}}
 
 
 def image_part(raw=None):
@@ -179,6 +191,16 @@ class TechnicalDrawingFlowTests(unittest.IsolatedAsyncioTestCase):
             names = [d.name for tool in config.tools for d in tool.function_declarations]
             self.assertTrue(all(name in {"analyze_model_components", "review_technical_drawing"} for name in names))
 
+    async def test_misplaced_blueprint_does_not_need_an_extra_vision_call(self):
+        report = crank_report()
+        report["blueprint"] = report["drawing_reading"].pop("blueprint")
+        analysis, calls = await self.read(report, {"match": True, "critical_issues": []})
+        self.assertEqual(len(calls), 2)
+        self.assertEqual(analysis["drawing_reading"]["status"], "verified")
+        report["blueprint"]["feature_sequence"][0]["key_dimensions"]["depthMm"] = 25
+        with self.assertRaises(RuntimeError):
+            await self.read(report, {"match": True, "critical_issues": []})
+
     async def test_unreadable_critical_dimension_asks_before_any_cad(self):
         report = crank_report()
         report["drawing_reading"].update(critical_unknowns=["Berapa tebal hub pada potongan X-X?"], blueprint=None)
@@ -193,6 +215,8 @@ class TechnicalDrawingFlowTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_failed_source_review_never_reaches_cad(self):
         client = FakeClient([response_with_calls(function_call("analyze_model_components", crank_report())),
+                             response_with_calls(function_call("review_technical_drawing", {"match": False, "critical_issues": ["Hub harus 85, bukan 25 mm."]})),
+                             response_with_calls(function_call("repair_technical_drawing_plan", {"additional_dimensions": [], **{key: crank_report()["drawing_reading"][key] for key in ("geometry_features", "blueprint", "critical_unknowns")}})),
                              response_with_calls(function_call("review_technical_drawing", {"match": False, "critical_issues": ["Hub harus 85, bukan 25 mm."]}))])
         session = FakeSession()
         events = [e async for e in agent.execute_cad_turn(client=client, session=session, gemini_tools=[],
@@ -273,7 +297,7 @@ class TechnicalDrawingFlowTests(unittest.IsolatedAsyncioTestCase):
         async def review(**kwargs):
             critic.append(kwargs["messages"])
             return SimpleNamespace(choices=[SimpleNamespace(message=SimpleNamespace(content='{"match":true,"critical_issues":[],"fix_instruction":""}'))]), "mock", 0
-        with patch.object(agent, "generate_openai_completion", review):
+        with patch.object(agent, "generate_openai_completion", review), patch.object(agent, "format_image_silhouette_prompt", side_effect=AssertionError("Photo silhouette must not read drawing lines")):
             events = [e async for e in agent.execute_cad_turn(client=client, session=CrankSession(), gemini_tools=[],
                         history=self.history(), component_analysis=analysis, require_component_analysis=True)]
         self.assertEqual(next(e["data"]["status"] for e in events if e["event"] == "done"), "completed")
@@ -300,13 +324,29 @@ class TechnicalDrawingFlowTests(unittest.IsolatedAsyncioTestCase):
         reading = report["drawing_reading"]
         for ident, feature in (("D9", "Pin diameter"), ("D10", "Pin length")):
             reading["dimensions"].append(dict(reading["dimensions"][0], id=ident, component="Pin", feature=feature,
-                                              source_text="10", value_mm=10))
+                                              source_text="10", value_mm=10, kind="diameter" if ident == "D9" else "length"))
         reading["blueprint"]["component_dimensions_mm"].append({"component": "Pin", "length": 10, "width": 10, "height": 10,
                                                                   "dimension_ids": {"length": "D9", "width": "D9", "height": "D10"}})
-        reading["blueprint"]["feature_sequence"].extend([
-            {"step": 2, "feature": "Ulir pada Crank", "component": "Crank", "key_dimensions": {}, "thread": {"size": "M6x1", "depthMm": 10}},
-            {"step": 3, "feature": "Ulir pada Pin", "component": "Pin", "key_dimensions": {}, "thread": {"size": "M6x1", "depthMm": 10}},
-        ])
+        reading["geometry_features"].append(dict(reading["geometry_features"][1], id="G_pin", component="Pin",
+                                                   dimension_refs={"diameter": "D9", "length": "D10"}))
+        reading["blueprint"]["feature_sequence"].append({"step": 2, "feature": "Pin", "component": "Pin",
+            "geometry_ids": ["G_pin"], "key_dimensions": {"diameterMm": 10, "depthMm": 10},
+            "dimension_bindings": {"diameterMm": "D9", "depthMm": "D10"}})
+        for index, component in enumerate(("Crank", "Pin"), 3):
+            refs = {}
+            for role, kind, value in (("diameter", "diameter", 6), ("pitch", "thread_pitch", 1), ("length", "length", 10)):
+                ident = f"T{index}_{role}"
+                reading["dimensions"].append(dict(reading["dimensions"][0], id=ident, component=component,
+                    feature=f"Thread {role}", source_text=str(value), value_mm=value, kind=kind))
+                refs[role] = ident
+            geometry_id = f"G_thread{index}"
+            reading["geometry_features"].append(dict(reading["geometry_features"][0], id=geometry_id,
+                component=component, kind="thread", operation="cut", dimension_refs=refs))
+            reading["blueprint"]["feature_sequence"].append({"step": index, "feature": f"Ulir {component}",
+                "component": component, "geometry_ids": [geometry_id],
+                "key_dimensions": {"diameterMm": 6, "pitchMm": 1, "lengthMm": 10},
+                "dimension_bindings": {"diameterMm": refs["diameter"], "pitchMm": refs["pitch"], "lengthMm": refs["length"]},
+                "thread": {"size": "M6x1", "depthMm": 10}})
         analysis, _ = await self.read(report, {"match": True, "critical_issues": []})
         class CombinedSession(FakeSession):
             async def call_tool(self, name, arguments=None):

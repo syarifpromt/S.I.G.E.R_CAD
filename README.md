@@ -5,7 +5,7 @@
     <strong>Asisten Desain SOLIDWORKS Berbasis AI &amp; Platform Orkestrasi MCP</strong>
   </p>
   <p>
-    <strong>Versi 4.0.11</strong>
+    <strong>Versi 4.0.22</strong>
   </p>
   <p>
     Dibuat oleh <strong>Syarif Hidayatullah</strong> — Institut Teknologi Sumatera (ITERA)
@@ -30,7 +30,35 @@
 
 ---
 
-## Apa yang Baru di Versi 4.0.11
+## Perubahan 4.0.22
+
+Alur aktif kini otomatis penuh untuk teks dan gambar. Pertanyaan dan konfirmasi desain, pilihan assembly serta pertanyaan lanjutan dihapus dari alur chat. AI memilih detail yang kurang dan struktur model, mencatat asumsi, lalu membuat serta menyimpan model. Pipeline tabel dimensi/konfirmasi 4.0.21 tidak dipakai pada alur aktif. Pemeriksaan native CAD dan keberhasilan penyimpanan tetap berjalan. Lihat [mode otomatis](docs/MODE-OTOMATIS-4.0.22.md).
+
+## Perbaikan 4.0.21 (riwayat, digantikan mode otomatis)
+
+Alur gambar kini mengumpulkan pertanyaan hanya untuk data sumber yang kurang atau ambigu. Semua jawaban dicatat, diterapkan ke spesifikasi yang sama, lalu diteruskan ke CAD tanpa membuka ulang pertanyaan. Kesalahan rencana AI dikoreksi secara internal. Pemeriksaan visual bentuk dipisahkan dari bukti ukuran native. Lihat [alur konfirmasi dan hasil pengujian](docs/ALUR-KONFIRMASI-4.0.21.md).
+
+## Perbaikan 4.0.20
+
+Penanganan jumlah instance pola, pewarisan bukti pola, label dimensi baseline, dan salinan dimensi diperbaiki berdasarkan laporan flensa yang benar-benar gagal. Koreksi geometri kini memakai patch dengan ukuran sumber terkunci. Keputusan lubang tembus yang telah diterapkan tidak ditanyakan ulang hanya karena interpretasi sumber berbeda. Draft tetap memerlukan review gambar. Lihat [hasil dan batas perbaikan kasus flensa](docs/PERBAIKAN-FLENSA-4.0.20.md).
+
+## Apa yang Baru di Versi 4.0.19
+
+- **Pemulihan Runtime dan Riwayat Desain**: Penyambungan ulang MCP mempertahankan permintaan baru; penutupan stream melepas status sibuk dan menyimpan progres. Gambar lama tidak terbawa ke desain teks baru atau retry-nya. Perpindahan/penghapusan chat saat CAD berjalan dibatasi, klik kirim ganda saat pembuatan chat dicegah, dan memo memakai pesan pengguna yang sebenarnya. Lihat [audit 4.0.19](docs/AUDIT-4.0.19.md).
+
+- **Verifikasi Alur Teks dan Gambar**: Uji langsung membuat part dari teks, part dari gambar teknik, ulir fisik, dan assembly dua komponen sampai file tersimpan. Permintaan tanpa material tidak lagi memicu kewajiban material. Potongan tembus dari datum tengah pada solid tunggal memakai kedua arah bila geometri dan intent mendukungnya. Lihat [hasil dan batas verifikasi](docs/KESIAPAN-4.0.18.md).
+
+- **Penyelarasan Referensi Dimensi**: Referensi fitur yang sudah ada pada tabel sumber dilengkapi otomatis ke parameter rencana setelah nilai sumber tervalidasi. Nilai yang bertentangan tetap ditolak. Catatan EQUI-SP dapat dibuktikan dari count, catatan sudut, atau callout lubang yang terhubung ke pola yang sama; tidak mengambil catatan dari komponen/pola lain. Error tidak lagi memaksa pembacaan ulang hanya untuk menyalin data yang sudah tersedia.
+
+- **Pemulihan Spesifikasi Gambar**: Tabel ukuran yang sudah terbaca tidak dibuang ketika AI melewatkan blueprint; tahap pelengkap menyusun rencana dari data tersebut sebelum validasi dan review gambar. Retry mendapat laporan yang gagal beserta errornya. Catatan EQUI-SP mendukung derivasi sudut 360/jumlah, crop piksel asli juga membantu gambar ringkas bertampak ganda, dan log menjelaskan bagian validasi yang gagal.
+
+- **Jawaban Klarifikasi Dipertahankan**: Konfirmasi mengirim jawaban lengkap, bukan hanya label tombol. Keputusan disimpan per desain, dimuat kembali di luar batas riwayat pendek, dan percakapan lama dapat dipulihkan dari kartu pertanyaan/jawabannya. Pertanyaan yang sama persis ditolak secara internal agar AI menerapkan jawaban yang sudah ada. Isian kosong tidak berubah menjadi asumsi standar.
+
+- **Rekomendasi Jawaban Klarifikasi**: Pertanyaan gambar menyediakan jawaban spesifik, alasan singkat dan satu label **Rekomendasi AI**, ditambah isian sendiri. Usulan baru menjadi persetujuan pengguna setelah dikirim; detail yang tidak memiliki bukti cukup meminta gambar/ukuran lebih jelas. Rekomendasi dihasilkan dalam panggilan baca/review yang sama.
+
+- **Urutan dan Pemulihan Eksekusi**: Format dan ketersediaan seluruh langkah batch diperiksa sebelum CAD dijalankan. Kegagalan eksekusi menghentikan perintah berikutnya dalam respons AI yang sama, dengan laporan langkah yang dilewati untuk melanjutkan dari kegagalan. Sketch tidak boleh terbawa antar dokumen; part yang berubah wajib disimpan ulang sebelum berpindah. Rencana gambar memeriksa urutan induk–turunan dan nomor tahap. Lihat [aturan dan pengujian eksekusi](docs/URUTAN-EKSEKUSI.md).
+
+- **Dimensi Terhubung ke Bentuk Lokal**: Pembaca gambar memetakan profil, hub/web, lubang bertingkat, keyway, segmen poros, pola dan ulir ke bukti dimensi sumber serta tahap CAD. Sudut dan jumlah fitur memakai satuan tersendiri. Dimensi yang berubah, bentuk yang terlewat dalam rencana, dan konflik geometri dasar ditolak sebelum CAD. Gambar teknik tidak lagi memakai pembacaan siluet foto; halaman padat beresolusi tinggi mendapat maksimal dua crop piksel asli untuk membantu vision membaca detail. Lihat [alur dan batas pengujian](docs/PEMBACAAN-GAMBAR-TEKNIK.md).
 
 - **Pembacaan Gambar Sebelum CAD**: Analisis awal menggabungkan jumlah komponen, tampak/potongan, angka sumber dan blueprint. Rantai dimensi serta unit diperiksa, lalu spesifikasi dibandingkan kembali dengan gambar dalam panggilan AI terpisah. Hasil yang jelas disimpan per gambar dan langsung didaftarkan setelah konfirmasi; ukuran kritis yang belum jelas ditanyakan sebelum membuat geometri. Gambar asli tidak dikirim ulang di setiap iterasi CAD setelah iterasi pertama, tetapi tetap dipakai untuk pemeriksaan visual akhir. Lihat [alur dan bukti pengujian](docs/PEMBACAAN-GAMBAR-TEKNIK.md).
 

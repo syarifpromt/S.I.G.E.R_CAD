@@ -1,5 +1,6 @@
 """Plain-language work receipts, derived from successful CAD operations only."""
 from __future__ import annotations
+import re
 
 WORK = {
     "feature_extrude": "Membentuk atau memotong badan model dengan ekstrusi.",
@@ -76,6 +77,16 @@ def build_completion_feedback(events: list[dict], done: dict) -> dict | None:
             items.append(label)
     if not items:
         return None
+    assumptions = []
+    plans = [e for e in events if e.get('event') == 'blueprint_analysis'] or [
+        e for e in events if e.get('event') == 'component_analysis']
+    for event in plans[-1:]:
+        for assumption in (event.get('data') or {}).get('assumptions', []):
+            if isinstance(assumption, str):
+                assumption = re.sub(r'^\s*asumsi(?:\s+ai)?\s*:\s*', '', assumption, flags=re.I).strip()
+                if assumption and assumption not in assumptions:
+                    assumptions.append(assumption)
+    items.extend('Asumsi AI: ' + assumption for assumption in assumptions)
     saved = done.get("saved_part") or {}
     return {"title": "Yang telah dikerjakan", "items": items,
             "documents": list(dict.fromkeys(documents)), "saved_path": saved.get("path")}

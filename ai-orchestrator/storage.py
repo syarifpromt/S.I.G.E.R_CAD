@@ -310,6 +310,8 @@ class ProjectStorage:
         results = []
         try:
             for item in p.iterdir():
+                if item.name.startswith("~$"):
+                    continue
                 if item.suffix.lower() not in {".sldprt", ".sldasm", ".slddrw", ".csv", ".gif"}:
                     continue
                 if item.is_file():

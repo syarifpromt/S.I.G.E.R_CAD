@@ -225,6 +225,58 @@ class ProjectSessionTests(unittest.IsolatedAsyncioTestCase):
         result = await self.client.post("/api/chat/stream", data={"chat_id": chat["id"], "message": "buat model"})
         self.assertEqual(result.status_code, 409)
 
+    async def test_confirmed_answer_is_persisted_and_survives_short_history(self):
+        _, chat = self.choose()
+        question = "Apakah penyangga menyatu?"
+        answer = "Penyangga menyatu dengan alas, tebal 8 mm."
+        chat["pending_design_questions"] = [{"question": question}]
+        captured = []
+        async def fake_turn(**kwargs):
+            if len(captured) < 2:
+                self.assertTrue(kwargs["clarification_resolved"])
+            captured.append("\n".join(part.text for content in kwargs["history"] if content.role == "user"
+                                      for part in content.parts or [] if part.text))
+            yield {"event": "done", "data": {"status": "waiting_user_clarification", "text": "Offline"}}
+        self.stack.enter_context(patch.object(server, "execute_cad_turn", fake_turn))
+        response = await self.client.post("/api/chat/stream", data={"chat_id": chat["id"],
+            "message": "[Konfirmasi Desain]\n- " + question + ": Menyatu",
+            "design_answers": json.dumps([{"question": question, "answer": answer}])})
+        self.assertEqual(response.status_code, 200)
+        restored = ProjectStorage(self.root / "sessions.json").get_chat(chat["id"])
+        self.assertEqual(restored["design_answers"], [{"question": question, "answer": answer}])
+        self.assertEqual(restored["design_clarification"]["state"], "resolved")
+        for index in range(12):
+            self.store.add_message(chat["id"], role="assistant", text=f"Progres {index}")
+        await self.client.post("/api/chat/stream", data={"chat_id": chat["id"], "message": "lanjutkan"})
+        self.assertIn("JAWABAN DESAIN TERKONFIRMASI", captured[-1])
+        self.assertIn(answer, captured[-1])
+        # A fresh design must not inherit decisions from the previous design.
+        await self.client.post("/api/chat/stream", data={"chat_id": chat["id"], "message": "Buat roda gigi baru"})
+        self.assertEqual(chat["design_answers"], [])
+
+    async def test_old_pending_questions_do_not_block_autonomous_modeling(self):
+        _, chat = self.choose()
+        chat.update(pending_design_questions=[{'question':'Tebal?'},{'question':'Diameter?'}])
+        captured = []
+        async def fake_turn(**kwargs):
+            captured.append(kwargs)
+            yield {'event':'done','data':{'status':'completed','text':'Offline model'}}
+        self.stack.enter_context(patch.object(server, 'execute_cad_turn', fake_turn))
+        response = await self.client.post('/api/chat/stream', data={'chat_id':chat['id'],'message':'lanjutkan'})
+        self.assertEqual(response.status_code, 200)
+        self.assertNotIn('event: clarification', response.text)
+        self.assertTrue(captured[0]['autonomous_design'])
+        self.assertEqual(chat['pending_design_questions'], [])
+
+    async def test_stale_answer_is_rejected_before_model_execution(self):
+        _, chat = self.choose()
+        model = self.stack.enter_context(patch.object(server, "execute_cad_turn", side_effect=AssertionError("Unexpected CAD")))
+        response = await self.client.post("/api/chat/stream", data={"chat_id": chat["id"], "message": "[Konfirmasi Desain]",
+            "design_answers": json.dumps([{"question": "Old question?", "answer": "8 mm"}])})
+        self.assertEqual(response.status_code, 422)
+        self.assertFalse(server.state.is_busy)
+        model.assert_not_called()
+
     async def test_success_feedback_is_streamed_and_persisted_with_same_content(self):
         folder, chat = self.choose()
         async def fake_turn(**kwargs):

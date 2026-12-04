@@ -88,8 +88,10 @@ class AssemblyFollowupTests(unittest.IsolatedAsyncioTestCase):
                     if name == "asm_explode":
                         self.assertTrue(args["collapse"])
 
-    async def test_api_offers_followup_only_after_success_and_persists_it(self):
+    async def test_api_finishes_assembly_without_followup_questions(self):
+        calls = []
         async def fake_turn(**kwargs):
+            calls.append(kwargs)
             yield {"event": "done", "data": {"status": "completed", "text": "Assembly tersimpan."}}
         with tempfile.TemporaryDirectory() as directory, ExitStack() as stack:
             store = ProjectStorage(Path(directory) / "sessions.json")
@@ -105,12 +107,15 @@ class AssemblyFollowupTests(unittest.IsolatedAsyncioTestCase):
             async with httpx.AsyncClient(transport=httpx.ASGITransport(app=server.app), base_url="http://127.0.0.1:8765") as client:
                 response = await client.post("/api/chat/stream", data={"chat_id": chat["id"], "message": "lanjutkan"})
                 self.assertEqual(response.status_code, 200)
-                self.assertIn('"assembly_followup"', response.text)
+                self.assertNotIn('event: clarification', response.text)
                 restored = ProjectStorage(Path(directory) / "sessions.json").get_chat(chat["id"])
                 self.assertTrue(restored["assembly_completed"])
-                self.assertTrue(restored["assembly_followup_pending"])
-                choice = next(e["data"] for e in restored["messages"][-1]["tool_events"] if e["event"] == "clarification")
-                self.assertEqual([o["value"] for o in choice["questions"][0]["options"]], ["finish", "bom", "exploded", "both"])
+                self.assertFalse(restored["assembly_followup_pending"])
+                self.assertFalse(any(e['event']=='clarification' for e in restored['messages'][-1]['tool_events']))
+                requested = await client.post('/api/chat/stream', data={'chat_id':chat['id'],'message':'buat BOM'})
+                self.assertEqual(requested.status_code, 200)
+                self.assertEqual(calls[-1]['assembly_followup'], 'bom')
+                self.assertNotIn('event: clarification', requested.text)
 
     async def test_finish_needs_no_mcp_connection_or_model_call(self):
         with tempfile.TemporaryDirectory() as directory, ExitStack() as stack:

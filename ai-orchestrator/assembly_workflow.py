@@ -84,7 +84,7 @@ def normalize_component_analysis(value: dict) -> dict:
         raise ValueError("Analisis harus memuat minimal satu komponen.")
     result = {"summary": str(value.get("summary") or ""), "components": components,
               "component_count": sum(c["quantity"] for c in components)}
-    for key in ("image_kind", "drawing_reading", "drawing_source"):
+    for key in ("image_kind", "drawing_reading", "drawing_source", "autonomous", "assembly_mode", "assumptions", "blueprint", "view_mapping", "shape_checks", "spatial_reviewed", "source_observations", "source_extents_mm"):
         if key in value:
             result[key] = copy.deepcopy(value[key])
     return result
@@ -146,8 +146,7 @@ ASSEMBLY_PROTOCOL = """
 S.I.G.E.R. CAD v4 — MULTI-KOMPONEN DAN ASSEMBLY:
 - Gunakan HASIL ANALISIS KOMPONEN dari preflight sistem, yang sudah membaca teks/gambar.
   Jika component_count=1, langsung buat satu part dan JANGAN meminta pilihan assembly.
-  Jika component_count>=2, sistem menunggu pilihan pengguna sebelum pemodelan.
-  Jangan meminta pilihan yang sama lagi jika PILIHAN ASSEMBLY PENGGUNA sudah tersedia.
+  Jika component_count>=2, AI menentukan assembly/unified sesuai struktur fisik dan permintaan pengguna, tanpa pertanyaan.
 - Jika pilihan 'unified' (Tidak): buat SATU dokumen part .SLDPRT dan SATU solid body gabungan.
   Bangun semua bentuk di dokumen yang sama, gunakan merge=true dan bila perlu body_combine operation='add'.
   DILARANG membuka part kedua, membuat .SLDASM, atau memanggil asm_*. Verifikasi model_info: tepat satu solid body.
@@ -178,7 +177,7 @@ S.I.G.E.R. CAD v4 — MULTI-KOMPONEN DAN ASSEMBLY:
   Tentukan nama assembly yang deskriptif sesuai model lewat doc_new {type:"assembly",name:...}.
   Orchestrator otomatis menyimpan dan memverifikasi file .SLDASM di folder proyek setelah pemeriksaan lulus.
   Task assembly baru boleh selesai setelah penyimpanan tersebut terverifikasi; simpan part satu per satu seperti biasa.
-  DILARANG membuat BOM atau exploded view pada tahap ini. Sistem menawarkan pilihan lanjutan SETELAH assembly selesai.
+  DILARANG membuat BOM atau exploded view pada tahap ini. Tidak ada pertanyaan lanjutan setelah assembly selesai.
   Jangan masukkan BOM/exploded view ke task plan assembly utama dan jangan menanyakan pilihan lanjutan sendiri.
 - Hanya jika PROSES LANJUTAN PENGGUNA tersedia, jalankan tambahan yang dipilih pada assembly yang SUDAH JADI.
   'bom': hanya asm_bom ke CSV. 'exploded': hanya asm_explode dengan collapse=true, kemudian simpan assembly.
