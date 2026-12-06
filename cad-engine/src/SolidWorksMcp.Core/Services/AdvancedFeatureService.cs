@@ -39,6 +39,12 @@ public sealed record LoftRequest
     public bool Cut { get; init; }
     /// <summary>Close the loft from the last profile back to the first (3 profiles or more).</summary>
     public bool Closed { get; init; }
+    /// <summary>Start tangency constraint: none | normal.</summary>
+    public string? StartTangency { get; init; }
+    /// <summary>End tangency constraint: none | normal.</summary>
+    public string? EndTangency { get; init; }
+    /// <summary>Tangent magnitude multiplier (default 1.0) when tangency is normal.</summary>
+    public double? TangentScale { get; init; }
     public bool Merge { get; init; } = true;
     public string? Name { get; init; }
     public bool KeepOnFailure { get; init; }
@@ -446,18 +452,23 @@ public sealed class AdvancedFeatureService(SwSession session)
             var sections = profs.Select((p, i) => (Label: $"profiles[{i}] ({p.Label})", Points: LoftProfilePoints(p, $"profiles[{i}]"))).ToList();
             var guides = guideRefs.Select((g, i) => PathOf(d, g, $"guides[{i}]")).ToList();
             var sketches = profs.Where(p => p.Kind == EntityKind.Sketch).Select(p => ((IFeature)p.Obj).Name).ToList();
+            var tangency = OrganicCurveMath.PlanLoftTangency(q.StartTangency, q.EndTangency, q.TangentScale);
+            var alignPts = OrganicCurveMath.LoftAlignmentPoints(sections.Select(s => (IReadOnlyList<Vec3>)s.Points).ToList());
 
             using var prefs = ctx.SystemPrefs();
             prefs.Toggle(SystemPrefIds.ShowErrorsEveryRebuild, false);
             var before = Snapshot.Take(d);
-            var picks = profs.Select(p => new Pick(p.Label,
-                    p.Kind == EntityKind.Sketch ? (doc, m) => SelectSketch(doc, (IFeature)p.Obj, m) : (doc, m) => p.Select(doc, true, m), ProfileMark))
+            var picks = profs.Select((p, i) => new Pick(p.Label,
+                    p.Kind == EntityKind.Sketch
+                        ? (doc, m) => SelectSketchAt(doc, (IFeature)p.Obj, m, i < alignPts.Count ? alignPts[i] : null)
+                        : (doc, m) => p.Select(doc, true, m), ProfileMark))
                 .Concat(guides.Select(g => new Pick(g.Label, g.Select, GuideMark))).ToList();
             SelectAll(d, picks);
             var fm = d.FeatureManager;
             object? api = q.Cut
-                ? fm.InsertCutBlend(q.Closed, true, false, 1, 0, 0, false, 0, 0, 0, true, true)
-                : fm.InsertProtrusionBlend2(q.Closed, true, false, 1, 0, 0, 1, 1, true, true, false, 0, 0, 0, q.Merge, true, true, 0);
+                ? fm.InsertCutBlend(q.Closed, true, false, 1, tangency.StartType, tangency.EndType, false, 0, 0, 0, true, true)
+                : fm.InsertProtrusionBlend2(q.Closed, true, false, 1, tangency.StartType, tangency.EndType,
+                    tangency.Scale, tangency.Scale, true, true, false, 0, 0, 0, q.Merge, true, true, 0);
             d.ClearSelection2(true);
 
             var o = Verify(ctx, d, before, q.Cut ? LoftCutSpec : LoftSpec,
@@ -1082,6 +1093,14 @@ public sealed class AdvancedFeatureService(SwSession session)
     /// </summary>
     private static bool SelectSketch(IModelDoc2 doc, IFeature sketch, int mark) =>
         doc.Extension.SelectByID2(sketch.Name, "SKETCH", 0, 0, 0, true, mark, null, 0) || sketch.Select2(true, mark);
+
+    /// <summary>
+    /// Selects a loft profile sketch at a consistent boundary coordinate (meters) so SOLIDWORKS aligns loft connectors
+    /// along the same directional ray without twisting asymmetric cross-sections.
+    /// </summary>
+    private static bool SelectSketchAt(IModelDoc2 doc, IFeature sketch, int mark, Vec3? pick) =>
+        (pick is Vec3 p && doc.Extension.SelectByID2(sketch.Name, "SKETCH", p.X, p.Y, p.Z, true, mark, null, 0))
+        || SelectSketch(doc, sketch, mark);
 
     /// <summary>A consumed sketch is no longer "the last sketch" that defaults the next feature.</summary>
     private static void Consumed(SwContext ctx, params string?[] sketches)

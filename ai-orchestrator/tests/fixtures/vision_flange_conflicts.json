@@ -1,0 +1,282 @@
+{
+  "pass2_conflicting_table": {
+    "source_units": "mm",
+    "components": [
+      {
+        "name": "SteppedFlange",
+        "quantity": 1
+      }
+    ],
+    "views_detected": ["front_view", "section_A_A", "hole_thread_notes"],
+    "dimensions": [
+      {
+        "id": "D1",
+        "component": "SteppedFlange",
+        "raw_text": "Ø75",
+        "kind": "diameter",
+        "value_mm": 75.0,
+        "view_origin": "front_view",
+        "target_feature": "outer_flange",
+        "role": "outer_diameter",
+        "axis": "radial",
+        "confidence": 0.97
+      },
+      {
+        "id": "D2",
+        "component": "SteppedFlange",
+        "raw_text": "Ø45",
+        "kind": "diameter",
+        "value_mm": 45.0,
+        "view_origin": "section_A_A",
+        "target_feature": "hub_boss",
+        "role": "boss_diameter",
+        "axis": "radial",
+        "confidence": 0.95
+      },
+      {
+        "id": "D3",
+        "component": "SteppedFlange",
+        "raw_text": "Ø80 THRU",
+        "kind": "diameter",
+        "value_mm": 80.0,
+        "view_origin": "section_A_A",
+        "target_feature": "center_bore",
+        "role": "inner_diameter",
+        "axis": "radial",
+        "confidence": 0.62
+      },
+      {
+        "id": "D4",
+        "component": "SteppedFlange",
+        "raw_text": "Ø16",
+        "kind": "diameter",
+        "value_mm": 16.0,
+        "view_origin": "section_A_A",
+        "target_feature": "bore_counterbore",
+        "role": "counterbore_diameter",
+        "parent_feature": "D3",
+        "axis": "radial",
+        "confidence": 0.68
+      },
+      {
+        "id": "D5",
+        "component": "SteppedFlange",
+        "raw_text": "PCD Ø72",
+        "kind": "diameter",
+        "value_mm": 72.0,
+        "view_origin": "front_view",
+        "target_feature": "bolt_circle_pcd",
+        "role": "pcd",
+        "axis": "radial",
+        "confidence": 0.64
+      },
+      {
+        "id": "D6",
+        "component": "SteppedFlange",
+        "raw_text": "4x Ø6 THRU EQUI-SP",
+        "kind": "diameter",
+        "value_mm": 6.0,
+        "count": 4,
+        "view_origin": "hole_thread_notes",
+        "target_feature": "bolt_hole",
+        "role": "hole_diameter",
+        "axis": "radial",
+        "confidence": 0.94
+      },
+      {
+        "id": "D7",
+        "component": "SteppedFlange",
+        "raw_text": "4x Ø6 THRU EQUI-SP",
+        "kind": "count",
+        "value_mm": null,
+        "count": 4,
+        "view_origin": "hole_thread_notes",
+        "target_feature": "bolt_hole_pattern",
+        "role": "feature_size",
+        "axis": "none",
+        "confidence": 0.95
+      },
+      {
+        "id": "D8",
+        "component": "SteppedFlange",
+        "raw_text": "M30×2.5",
+        "kind": "thread",
+        "value_mm": 30.0,
+        "pitch_mm": 2.5,
+        "view_origin": "hole_thread_notes",
+        "target_feature": "neck_thread",
+        "role": "feature_size",
+        "axis": "axial",
+        "confidence": 0.55
+      },
+      {
+        "id": "D9",
+        "component": "SteppedFlange",
+        "raw_text": "20",
+        "kind": "linear",
+        "value_mm": 20.0,
+        "view_origin": "section_A_A",
+        "target_feature": "neck_thread_length",
+        "role": "depth",
+        "parent_feature": "D8",
+        "axis": "axial",
+        "confidence": 0.93
+      },
+      {
+        "id": "D10",
+        "component": "SteppedFlange",
+        "raw_text": "18",
+        "kind": "linear",
+        "value_mm": 18.0,
+        "view_origin": "section_A_A",
+        "target_feature": "flange_step_1",
+        "role": "step_length",
+        "axis": "axial",
+        "confidence": 0.71
+      },
+      {
+        "id": "D11",
+        "component": "SteppedFlange",
+        "raw_text": "28",
+        "kind": "linear",
+        "value_mm": 28.0,
+        "view_origin": "section_A_A",
+        "target_feature": "boss_step_2",
+        "role": "step_length",
+        "axis": "axial",
+        "confidence": 0.95
+      },
+      {
+        "id": "D12",
+        "component": "SteppedFlange",
+        "raw_text": "40 ±0.1",
+        "kind": "linear",
+        "value_mm": 40.0,
+        "view_origin": "section_A_A",
+        "target_feature": "overall_length",
+        "role": "envelope_length",
+        "axis": "axial",
+        "confidence": 0.97
+      },
+      {
+        "id": "D13",
+        "component": "SteppedFlange",
+        "raw_text": "R3",
+        "kind": "radius",
+        "value_mm": 3.0,
+        "view_origin": "section_A_A",
+        "target_feature": "root_fillet",
+        "role": "feature_size",
+        "axis": "none",
+        "confidence": 0.91
+      },
+      {
+        "id": "D14",
+        "component": "SteppedFlange",
+        "raw_text": "2×45°",
+        "kind": "chamfer",
+        "value_mm": 2.0,
+        "value_deg": 45.0,
+        "view_origin": "section_A_A",
+        "target_feature": "front_chamfer",
+        "role": "feature_size",
+        "axis": "none",
+        "confidence": 0.90
+      }
+    ],
+    "segment_chains": [
+      {
+        "component": "SteppedFlange",
+        "axis": "axial",
+        "total_id": "D12",
+        "segment_ids": ["D10", "D11"],
+        "complete": true
+      }
+    ],
+    "envelope_bindings": [
+      {
+        "component": "SteppedFlange",
+        "length_mm": 75.0,
+        "width_mm": 75.0,
+        "height_mm": 40.0,
+        "dimension_ids": {
+          "length": "D1",
+          "width": "D1",
+          "height": "D12"
+        }
+      }
+    ]
+  },
+  "pass3_reread_patch": {
+    "updated_dimensions": [
+      {
+        "id": "D3",
+        "component": "SteppedFlange",
+        "raw_text": "Ø20 H7 THRU",
+        "kind": "diameter",
+        "value_mm": 20.0,
+        "view_origin": "section_A_A",
+        "target_feature": "center_bore",
+        "role": "inner_diameter",
+        "axis": "radial",
+        "confidence": 0.96
+      },
+      {
+        "id": "D4",
+        "component": "SteppedFlange",
+        "raw_text": "Ø26",
+        "kind": "diameter",
+        "value_mm": 26.0,
+        "view_origin": "section_A_A",
+        "target_feature": "bore_counterbore",
+        "role": "counterbore_diameter",
+        "parent_feature": "D3",
+        "axis": "radial",
+        "confidence": 0.94
+      },
+      {
+        "id": "D5",
+        "component": "SteppedFlange",
+        "raw_text": "PCD Ø58",
+        "kind": "diameter",
+        "value_mm": 58.0,
+        "view_origin": "front_view",
+        "target_feature": "bolt_circle_pcd",
+        "role": "pcd",
+        "axis": "radial",
+        "confidence": 0.96
+      },
+      {
+        "id": "D8",
+        "component": "SteppedFlange",
+        "raw_text": "M30×2.5",
+        "kind": "thread",
+        "value_mm": 30.0,
+        "pitch_mm": 2.5,
+        "view_origin": "hole_thread_notes",
+        "target_feature": "neck_thread",
+        "role": "feature_size",
+        "axis": "axial",
+        "confidence": 0.95
+      },
+      {
+        "id": "D10",
+        "component": "SteppedFlange",
+        "raw_text": "12",
+        "kind": "linear",
+        "value_mm": 12.0,
+        "view_origin": "section_A_A",
+        "target_feature": "flange_step_1",
+        "role": "step_length",
+        "axis": "axial",
+        "confidence": 0.96
+      }
+    ],
+    "verification_notes": [
+      "Angka bore pada section_A_A adalah Ø20 H7 THRU (bukan Ø80); counterbore di atasnya adalah Ø26 (bukan Ø16).",
+      "Lingkaran jarak baut pada front_view tertulis PCD Ø58 (bukan Ø72).",
+      "Tebal flensa step pertama pada section_A_A adalah 12 mm sehingga 12 + 28 = 40 mm sesuai total.",
+      "Catatan ulir pada hole_thread_notes terkonfirmasi tajam M30×2.5."
+    ]
+  }
+}

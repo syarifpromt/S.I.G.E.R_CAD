@@ -253,6 +253,19 @@ namespace SigerCadAddin
             return Path.GetFullPath(Path.Combine(directory, "..", "..", "..", ".."));
         }
 
+        private static string? ReadExpectedServerVersion()
+        {
+            try
+            {
+                string serverPath = Path.Combine(RepositoryRoot(), "ai-orchestrator", "server.py");
+                if (!File.Exists(serverPath)) return null;
+                string content = File.ReadAllText(serverPath);
+                Match match = Regex.Match(content, @"APP_VERSION\s*=\s*""([^""]+)""");
+                return match.Success ? match.Groups[1].Value.Trim() : null;
+            }
+            catch (Exception) { return null; }
+        }
+
         private static async Task<bool> TryReuseBackendAsync(CancellationToken cancellationToken)
         {
             if (!IsLocalPortListening(BackendPort)) return false;
@@ -262,9 +275,21 @@ namespace SigerCadAddin
                 {
                     if (!response.IsSuccessStatusCode) return false;
                     var data = new JavaScriptSerializer().Deserialize<Dictionary<string, object>>(await response.Content.ReadAsStringAsync().ConfigureAwait(false));
-                    return data.TryGetValue("app_id", out var id) && string.Equals(id as string, "siger-cad", StringComparison.Ordinal)
+                    bool sameRepo = data.TryGetValue("app_id", out var id) && string.Equals(id as string, "siger-cad", StringComparison.Ordinal)
                         && data.TryGetValue("repository_root", out var root)
                         && string.Equals(root as string, RepositoryRoot(), StringComparison.OrdinalIgnoreCase);
+                    if (!sameRepo) return false;
+                    string? expectedVersion = ReadExpectedServerVersion();
+                    if (!string.IsNullOrWhiteSpace(expectedVersion)
+                        && data.TryGetValue("app_version", out var actualVersion)
+                        && !string.Equals(actualVersion as string, expectedVersion, StringComparison.Ordinal))
+                    {
+                        Log($"Existing backend version ({actualVersion}) differs from disk ({expectedVersion}); requesting graceful shutdown to reload.");
+                        await RequestGracefulShutdownAsync(TimeSpan.FromSeconds(2), cancellationToken).ConfigureAwait(false);
+                        await WaitUntilPortFreeAsync(TimeSpan.FromSeconds(5), cancellationToken).ConfigureAwait(false);
+                        return false;
+                    }
+                    return true;
                 }
             }
             catch (Exception) { return false; }

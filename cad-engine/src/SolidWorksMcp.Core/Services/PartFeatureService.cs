@@ -196,14 +196,43 @@ public sealed partial class PartFeatureService(SwSession session)
             else
             {
                 var aref = AxisRefFor(d, q.Axis, sketchFeat.Name);
-                axisRef = EntityResolver.Resolve(ctx, d, aref, "axis", EntityKind.Axis, EntityKind.Edge, EntityKind.SketchSegment);
-                (ap, au) = AxisLine(ctx, d, axisRef, aref.Sketch, "axis", allowCircle: false, allowFace: false);
-                // The sketch's only centerline is picked automatically (the verified path); anything else is selected.
-                bool onlyCenterline = axisRef.Obj is ISketchSegment seg && centerlines.Count == 1 &&
-                                      string.Equals(aref.Sketch, sketchFeat.Name, StringComparison.OrdinalIgnoreCase) &&
-                                      string.Equals(seg.GetName(), centerlines[0].GetName(), StringComparison.OrdinalIgnoreCase);
-                selectAxis = !onlyCenterline;
-                axisLabel = axisRef.Label;
+                OrganicCurveMath.RevolveAxisMatch? smartMatch = null;
+                if (string.Equals(aref.Type, "sketch_segment", StringComparison.OrdinalIgnoreCase)
+                    && string.Equals(aref.Sketch, sketchFeat.Name, StringComparison.OrdinalIgnoreCase)
+                    && !string.IsNullOrWhiteSpace(aref.Name))
+                {
+                    smartMatch = OrganicCurveMath.MatchSketchRevolveAxis(aref.Name, SketchLineCandidates(sketch));
+                }
+                if (smartMatch is not null)
+                {
+                    if (!string.IsNullOrWhiteSpace(smartMatch.Warning))
+                        ctx.Warn(smartMatch.Warning);
+                    if (smartMatch.IsOnlyCenterline && centerlines.Count == 1)
+                    {
+                        (ap, au) = SketchLine(centerlines[0], s2m);
+                        selectAxis = false;
+                        axisLabel = $"centerline {centerlines[0].GetName()} of {sketchFeat.Name}";
+                    }
+                    else
+                    {
+                        aref = new EntityRef { Type = "sketch_segment", Name = smartMatch.SegmentName, Sketch = sketchFeat.Name, TolMm = aref.TolMm, Strict = aref.Strict };
+                        axisRef = EntityResolver.Resolve(ctx, d, aref, "axis", EntityKind.Axis, EntityKind.Edge, EntityKind.SketchSegment);
+                        (ap, au) = AxisLine(ctx, d, axisRef, aref.Sketch, "axis", allowCircle: false, allowFace: false);
+                        selectAxis = true;
+                        axisLabel = axisRef.Label;
+                    }
+                }
+                else
+                {
+                    axisRef = EntityResolver.Resolve(ctx, d, aref, "axis", EntityKind.Axis, EntityKind.Edge, EntityKind.SketchSegment);
+                    (ap, au) = AxisLine(ctx, d, axisRef, aref.Sketch, "axis", allowCircle: false, allowFace: false);
+                    // The sketch's only centerline is picked automatically (the verified path); anything else is selected.
+                    bool onlyCenterline = axisRef.Obj is ISketchSegment seg && centerlines.Count == 1 &&
+                                          string.Equals(aref.Sketch, sketchFeat.Name, StringComparison.OrdinalIgnoreCase) &&
+                                          string.Equals(seg.GetName(), centerlines[0].GetName(), StringComparison.OrdinalIgnoreCase);
+                    selectAxis = !onlyCenterline;
+                    axisLabel = axisRef.Label;
+                }
             }
             var sn = s2m.ApplyVector(Vec3.UnitX).Cross(s2m.ApplyVector(Vec3.UnitY)).Normalized();
             if (Math.Abs(au.Dot(sn)) > 1e-6 || Math.Abs((ap - s2m.ApplyPoint(Vec3.Zero)).Dot(sn)) > PosTol)
@@ -1208,6 +1237,24 @@ public sealed partial class PartFeatureService(SwSession session)
     }
 
     private static bool IsCenterline(ISketchSegment s) => s.ConstructionGeometry && s.GetType() == (int)swSketchSegments_e.swSketchLINE;
+
+    private static List<OrganicCurveMath.SketchLineCandidate> SketchLineCandidates(ISketch sketch)
+    {
+        var list = new List<OrganicCurveMath.SketchLineCandidate>();
+        foreach (var seg in sketch.Segments())
+        {
+            if (seg.GetType() != (int)swSketchSegments_e.swSketchLINE) continue;
+            var line = (ISketchLine)seg;
+            if ((object?)line.GetStartPoint2() is not ISketchPoint a || (object?)line.GetEndPoint2() is not ISketchPoint b)
+                continue;
+            list.Add(new OrganicCurveMath.SketchLineCandidate(
+                seg.GetName(),
+                seg.ConstructionGeometry,
+                new Vec3(a.X, a.Y, a.Z),
+                new Vec3(b.X, b.Y, b.Z)));
+        }
+        return list;
+    }
 
     /// <summary>A sketch line in model space: start point and unit direction.</summary>
     private static (Vec3 P, Vec3 U) SketchLine(ISketchSegment seg, Xform s2m)

@@ -800,6 +800,7 @@ class OrchestratorOptimizationSmokeTests(unittest.IsolatedAsyncioTestCase):
                             "steps": [
                                 {"tool": "doc_new", "args": {}},
                                 {"tool": "sketch_start", "args": {"plane": "Top"}},
+                                {"tool": "sketch_finish", "args": {}},
                             ]
                         },
                     ),
@@ -1788,6 +1789,7 @@ class OrchestratorOptimizationSmokeTests(unittest.IsolatedAsyncioTestCase):
                 # Iterasi setelah auto-nudge: lanjut membuat sketch + extrude dan selesaikan plan
                 response_with_calls(
                     function_call("sketch_start", {"plane": "Top"}),
+                    function_call("sketch_finish", {}),
                     function_call("feature_extrude", {"depthMm": 6.0}),
                     function_call("doc_rebuild", {}),
                     function_call("feature_list", {}),
@@ -1967,10 +1969,14 @@ class OrchestratorOptimizationSmokeTests(unittest.IsolatedAsyncioTestCase):
                             arguments=json.dumps({"depthMm": 10}),
                         ),
                     )
+                    tc_finish = SimpleNamespace(
+                        id="call_ds_2b",
+                        function=SimpleNamespace(name="sketch_finish", arguments="{}"),
+                    )
                     msg = SimpleNamespace(
                         content="",
                         reasoning_content="Rencana: buat dokumen lalu sketch & extrude.",
-                        tool_calls=[tc1, tc2, tc3],
+                        tool_calls=[tc1, tc2, tc_finish, tc3],
                     )
                 else:
                     msg = SimpleNamespace(
@@ -2021,7 +2027,7 @@ class OrchestratorOptimizationSmokeTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(created_clients[0], (secret_ds_key, "https://zro.moonmath.ai/v1", 120.0, 0))
         self.assertEqual(
             [name for name, _ in session.calls],
-            ["doc_new", "sketch_start", "feature_extrude", "view_set", "doc_list", "doc_save", "view_set"],
+            ["doc_new", "sketch_start", "sketch_finish", "feature_extrude", "view_set", "doc_list", "doc_save", "view_set"],
         )
 
         # Verifikasi reasoning_content dan tool_call_id terjaga di history turn ke-2
@@ -2039,6 +2045,7 @@ class OrchestratorOptimizationSmokeTests(unittest.IsolatedAsyncioTestCase):
             [
                 ("call_ds_1", "doc_new"),
                 ("call_ds_2", "sketch_start"),
+                ("call_ds_2b", "sketch_finish"),
                 ("call_ds_3", "feature_extrude"),
             ],
         )

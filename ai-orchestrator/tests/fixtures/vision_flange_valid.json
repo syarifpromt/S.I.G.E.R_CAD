@@ -1,0 +1,511 @@
+{
+  "pass1_views": {
+    "image_kind": "technical_drawing",
+    "source_units": "mm",
+    "title_block": {
+      "part_title": "STEPPED THREADED FLANGE",
+      "scale": "1:1",
+      "projection": "First Angle"
+    },
+    "regions": [
+      {
+        "id": "V1",
+        "role": "front_view",
+        "view_name": "front_view",
+        "source_image": 1,
+        "bbox": [0.05, 0.08, 0.48, 0.62],
+        "has_dense_dimensions": true,
+        "notes_summary": "Outer flange Ø75, PCD Ø58, 4 bolt holes"
+      },
+      {
+        "id": "V2",
+        "role": "section_view",
+        "view_name": "section_A_A",
+        "source_image": 1,
+        "bbox": [0.50, 0.08, 0.94, 0.65],
+        "has_dense_dimensions": true,
+        "notes_summary": "Section A-A showing stepped lengths 12 + 28 = 40, Ø45 boss, Ø20 THRU bore, Ø26 counterbore, R3, 2x45°"
+      },
+      {
+        "id": "V3",
+        "role": "hole_thread_notes",
+        "view_name": "hole_thread_notes",
+        "source_image": 1,
+        "bbox": [0.05, 0.68, 0.56, 0.92],
+        "has_dense_dimensions": true,
+        "notes_summary": "4x Ø6 THRU EQUI-SP ON PCD Ø58; M30x2.5 THREAD LENGTH 20"
+      },
+      {
+        "id": "V4",
+        "role": "title_block",
+        "view_name": "title_block",
+        "source_image": 1,
+        "bbox": [0.58, 0.72, 0.96, 0.95],
+        "has_dense_dimensions": false,
+        "notes_summary": "Title block mm 1:1"
+      }
+    ]
+  },
+  "pass2_table": {
+    "source_units": "mm",
+    "components": [
+      {
+        "name": "SteppedFlange",
+        "quantity": 1
+      }
+    ],
+    "views_detected": ["front_view", "section_A_A", "hole_thread_notes"],
+    "dimensions": [
+      {
+        "id": "D1",
+        "component": "SteppedFlange",
+        "raw_text": "Ø75",
+        "kind": "diameter",
+        "value_mm": 75.0,
+        "view_origin": "front_view",
+        "target_feature": "outer_flange",
+        "role": "outer_diameter",
+        "axis": "radial",
+        "confidence": 0.98
+      },
+      {
+        "id": "D2",
+        "component": "SteppedFlange",
+        "raw_text": "Ø45",
+        "kind": "diameter",
+        "value_mm": 45.0,
+        "view_origin": "section_A_A",
+        "target_feature": "hub_boss",
+        "role": "boss_diameter",
+        "axis": "radial",
+        "confidence": 0.96
+      },
+      {
+        "id": "D3",
+        "component": "SteppedFlange",
+        "raw_text": "Ø20 H7 THRU",
+        "kind": "diameter",
+        "value_mm": 20.0,
+        "view_origin": "section_A_A",
+        "target_feature": "center_bore",
+        "role": "inner_diameter",
+        "axis": "radial",
+        "confidence": 0.95
+      },
+      {
+        "id": "D4",
+        "component": "SteppedFlange",
+        "raw_text": "Ø26",
+        "kind": "diameter",
+        "value_mm": 26.0,
+        "view_origin": "section_A_A",
+        "target_feature": "bore_counterbore",
+        "role": "counterbore_diameter",
+        "parent_feature": "D3",
+        "axis": "radial",
+        "confidence": 0.93
+      },
+      {
+        "id": "D5",
+        "component": "SteppedFlange",
+        "raw_text": "PCD Ø58",
+        "kind": "diameter",
+        "value_mm": 58.0,
+        "view_origin": "front_view",
+        "target_feature": "bolt_circle_pcd",
+        "role": "pcd",
+        "axis": "radial",
+        "confidence": 0.96
+      },
+      {
+        "id": "D6",
+        "component": "SteppedFlange",
+        "raw_text": "4x Ø6 THRU EQUI-SP",
+        "kind": "diameter",
+        "value_mm": 6.0,
+        "count": 4,
+        "view_origin": "hole_thread_notes",
+        "target_feature": "bolt_hole",
+        "role": "hole_diameter",
+        "axis": "radial",
+        "confidence": 0.94
+      },
+      {
+        "id": "D7",
+        "component": "SteppedFlange",
+        "raw_text": "4x Ø6 THRU EQUI-SP",
+        "kind": "count",
+        "value_mm": null,
+        "count": 4,
+        "view_origin": "hole_thread_notes",
+        "target_feature": "bolt_hole_pattern",
+        "role": "feature_size",
+        "axis": "none",
+        "confidence": 0.95
+      },
+      {
+        "id": "D8",
+        "component": "SteppedFlange",
+        "raw_text": "M30×2.5",
+        "kind": "thread",
+        "value_mm": 30.0,
+        "pitch_mm": 2.5,
+        "view_origin": "hole_thread_notes",
+        "target_feature": "neck_thread",
+        "role": "feature_size",
+        "axis": "axial",
+        "confidence": 0.92
+      },
+      {
+        "id": "D9",
+        "component": "SteppedFlange",
+        "raw_text": "20",
+        "kind": "linear",
+        "value_mm": 20.0,
+        "view_origin": "section_A_A",
+        "target_feature": "neck_thread_length",
+        "role": "depth",
+        "parent_feature": "D8",
+        "axis": "axial",
+        "confidence": 0.94
+      },
+      {
+        "id": "D10",
+        "component": "SteppedFlange",
+        "raw_text": "12",
+        "kind": "linear",
+        "value_mm": 12.0,
+        "view_origin": "section_A_A",
+        "target_feature": "flange_step_1",
+        "role": "step_length",
+        "axis": "axial",
+        "confidence": 0.96
+      },
+      {
+        "id": "D11",
+        "component": "SteppedFlange",
+        "raw_text": "28",
+        "kind": "linear",
+        "value_mm": 28.0,
+        "view_origin": "section_A_A",
+        "target_feature": "boss_step_2",
+        "role": "step_length",
+        "axis": "axial",
+        "confidence": 0.95
+      },
+      {
+        "id": "D12",
+        "component": "SteppedFlange",
+        "raw_text": "40 ±0.1",
+        "kind": "linear",
+        "value_mm": 40.0,
+        "view_origin": "section_A_A",
+        "target_feature": "overall_length",
+        "role": "envelope_length",
+        "axis": "axial",
+        "confidence": 0.97
+      },
+      {
+        "id": "D13",
+        "component": "SteppedFlange",
+        "raw_text": "R3",
+        "kind": "radius",
+        "value_mm": 3.0,
+        "view_origin": "section_A_A",
+        "target_feature": "root_fillet",
+        "role": "feature_size",
+        "axis": "none",
+        "confidence": 0.91
+      },
+      {
+        "id": "D14",
+        "component": "SteppedFlange",
+        "raw_text": "2×45°",
+        "kind": "chamfer",
+        "value_mm": 2.0,
+        "value_deg": 45.0,
+        "view_origin": "section_A_A",
+        "target_feature": "front_chamfer",
+        "role": "feature_size",
+        "axis": "none",
+        "confidence": 0.90
+      }
+    ],
+    "segment_chains": [
+      {
+        "component": "SteppedFlange",
+        "axis": "axial",
+        "total_id": "D12",
+        "segment_ids": ["D10", "D11"],
+        "complete": true
+      }
+    ],
+    "envelope_bindings": [
+      {
+        "component": "SteppedFlange",
+        "length_mm": 75.0,
+        "width_mm": 75.0,
+        "height_mm": 40.0,
+        "dimension_ids": {
+          "length": "D1",
+          "width": "D1",
+          "height": "D12"
+        }
+      }
+    ]
+  },
+  "pass4_autonomous_report": {
+    "summary": "Stepped threaded flange Ø75 x 40 mm dengan 4 lubang baut pada PCD Ø58 dan ulir M30x2.5.",
+    "components": [
+      {
+        "name": "SteppedFlange",
+        "quantity": 1
+      }
+    ],
+    "assembly_mode": "unified",
+    "assumptions": [
+      "Kedalaman counterbore Ø26 diasumsikan 6 mm karena tidak diberi angka pada potongan."
+    ],
+    "image_kind": "technical_drawing",
+    "view_mapping": [
+      {
+        "view": "front_view",
+        "plane": "xz",
+        "evidence": "Flensa Ø75, boss Ø45, bore Ø20, dan pola PCD Ø58 terlihat sebagai lingkaran konsentris.",
+        "round_axes": ["y"],
+        "round_features": ["BaseFlange", "HubBoss", "CenterBore", "BoltHoleSeed"],
+        "side_features": []
+      },
+      {
+        "view": "section_A_A",
+        "plane": "xy",
+        "evidence": "Potongan aksial memperlihatkan tinggi flensa 12 mm + boss 28 mm = total 40 mm searah Y.",
+        "round_axes": [],
+        "round_features": [],
+        "side_features": ["BaseFlange", "HubBoss"]
+      }
+    ],
+    "shape_checks": [
+      "Flensa dasar Ø75 tebal 12 mm menyatu dengan boss bertingkat Ø45/M30 hingga tinggi total 40 mm.",
+      "Lubang tengah Ø20 tembus dengan counterbore Ø26 serta 4x Ø6 tembus merata pada PCD Ø58."
+    ],
+    "blueprint": {
+      "part_name": "SteppedFlange",
+      "units": "mm",
+      "views_detected": ["front_view", "section_A_A", "hole_thread_notes"],
+      "origin_strategy": "Bidang bawah flensa pada XZ (Y=0), sumbu putar pada sumbu Y.",
+      "axis_ranges_mm": {
+        "x": [-37.5, 37.5],
+        "y": [0.0, 40.0],
+        "z": [-37.5, 37.5]
+      },
+      "paired_layouts": [],
+      "overall_dimensions_mm": {
+        "length": 75.0,
+        "width": 75.0,
+        "height": 40.0
+      },
+      "component_dimensions_mm": [
+        {
+          "component": "SteppedFlange",
+          "length": 75.0,
+          "width": 75.0,
+          "height": 40.0
+        }
+      ],
+      "assumptions": [
+        "Kedalaman counterbore Ø26 diasumsikan 6 mm karena tidak diberi angka pada potongan."
+      ],
+      "feature_sequence": [
+        {
+          "step": 1,
+          "feature": "Flensa dasar silindris Ø75 tebal 12 mm",
+          "component": "SteppedFlange",
+          "cad_name": "BaseFlange",
+          "axis": "y",
+          "profile_view": "front_view",
+          "operation_type": "extrude",
+          "key_dimensions": {
+            "diameterMm": 75.0,
+            "depthMm": 12.0
+          }
+        },
+        {
+          "step": 2,
+          "feature": "Boss silindris Ø45 tinggi 28 mm hingga total 40 mm",
+          "component": "SteppedFlange",
+          "cad_name": "HubBoss",
+          "axis": "y",
+          "profile_view": "front_view",
+          "operation_type": "extrude",
+          "key_dimensions": {
+            "diameterMm": 45.0,
+            "depthMm": 28.0
+          }
+        },
+        {
+          "step": 3,
+          "feature": "Leher ulir luar Ø30 panjang 20 mm dengan ulir M30x2.5",
+          "component": "SteppedFlange",
+          "cad_name": "ThreadedNeck",
+          "axis": "y",
+          "profile_view": "front_view",
+          "operation_type": "other",
+          "thread": {
+            "size": "M30x2.5",
+            "depthMm": 20.0
+          },
+          "key_dimensions": {
+            "diameterMm": 30.0,
+            "pitchMm": 2.5,
+            "depthMm": 20.0
+          }
+        },
+        {
+          "step": 4,
+          "feature": "Lubang tengah Ø20 tembus seluruhnya",
+          "component": "SteppedFlange",
+          "cad_name": "CenterBore",
+          "axis": "y",
+          "profile_view": "front_view",
+          "operation_type": "hole",
+          "key_dimensions": {
+            "diameterMm": 20.0,
+            "depthMm": 40.0
+          }
+        },
+        {
+          "step": 5,
+          "feature": "Lubang baut Ø6 tembus pada PCD Ø58 (4x EQUI-SP)",
+          "component": "SteppedFlange",
+          "cad_name": "BoltHoleSeed",
+          "axis": "y",
+          "profile_view": "front_view",
+          "operation_type": "hole",
+          "key_dimensions": {
+            "diameterMm": 6.0,
+            "depthMm": 12.0,
+            "count": 4
+          }
+        }
+      ]
+    }
+  },
+  "valid_feature_plan": {
+    "features": [
+      {
+        "step": 1,
+        "id": "BaseFlange",
+        "component": "SteppedFlange",
+        "operation": "extrude",
+        "parent": null,
+        "reference": { "kind": "plane", "name": "top" },
+        "dimensions": { "diameterMm": 75.0, "depthMm": 12.0 },
+        "dimension_refs": { "diameterMm": "D1", "depthMm": "D10" },
+        "description": "Flensa dasar Ø75 tebal 12 mm"
+      },
+      {
+        "step": 2,
+        "id": "HubBoss",
+        "component": "SteppedFlange",
+        "operation": "extrude",
+        "parent": "BaseFlange",
+        "reference": { "kind": "face", "name": "top_flange_face" },
+        "dimensions": { "diameterMm": 45.0, "depthMm": 28.0 },
+        "dimension_refs": { "diameterMm": "D2", "depthMm": "D11" },
+        "description": "Boss tengah Ø45 setinggi 28 mm (total tinggi 40 mm)"
+      },
+      {
+        "step": 3,
+        "id": "NeckCutStep",
+        "component": "SteppedFlange",
+        "operation": "extrude",
+        "parent": "HubBoss",
+        "reference": { "kind": "plane", "name": "top" },
+        "dimensions": { "diameterMm": 30.0, "depthMm": 20.0 },
+        "dimension_refs": { "diameterMm": "D8", "depthMm": "D9" },
+        "description": "Bagian silinder ulir Ø30 panjang 20 mm"
+      },
+      {
+        "step": 4,
+        "id": "NeckThread",
+        "component": "SteppedFlange",
+        "operation": "thread",
+        "parent": "NeckCutStep",
+        "reference": { "kind": "face", "name": "neck_cylindrical_face" },
+        "dimensions": { "diameterMm": 30.0, "pitchMm": 2.5, "lengthMm": 20.0 },
+        "dimension_refs": { "diameterMm": "D8", "pitchMm": "D8", "lengthMm": "D9" },
+        "description": "Ulir luar M30x2.5 sepanjang 20 mm"
+      },
+      {
+        "step": 5,
+        "id": "CenterBore",
+        "component": "SteppedFlange",
+        "operation": "cut_extrude",
+        "parent": "HubBoss",
+        "reference": { "kind": "plane", "name": "top" },
+        "dimensions": { "diameterMm": 20.0, "depthMm": 40.0 },
+        "dimension_refs": { "diameterMm": "D3", "depthMm": "D12" },
+        "description": "Lubang tengah Ø20 THRU tembus penuh"
+      },
+      {
+        "step": 6,
+        "id": "BoreCounterbore",
+        "component": "SteppedFlange",
+        "operation": "cut_extrude",
+        "parent": "HubBoss",
+        "reference": { "kind": "face", "name": "top_boss_face" },
+        "dimensions": { "diameterMm": 26.0, "depthMm": 6.0 },
+        "dimension_refs": { "diameterMm": "D4" },
+        "description": "Counterbore Ø26 sedalam 6 mm"
+      },
+      {
+        "step": 7,
+        "id": "BoltHoleSeed",
+        "component": "SteppedFlange",
+        "operation": "cut_extrude",
+        "parent": "BaseFlange",
+        "reference": { "kind": "face", "name": "top_flange_face" },
+        "dimensions": { "diameterMm": 6.0, "depthMm": 12.0, "centerOffsetMm": 29.0 },
+        "dimension_refs": { "diameterMm": "D6", "depthMm": "D10", "centerOffsetMm": "D5" },
+        "description": "Lubang baut awal Ø6 THRU pada radius 29 mm (PCD Ø58)"
+      },
+      {
+        "step": 8,
+        "id": "BoltHolePattern",
+        "component": "SteppedFlange",
+        "operation": "pattern_circular",
+        "parent": "BoltHoleSeed",
+        "reference": { "kind": "axis", "name": "center_axis" },
+        "dimensions": { "count": 4, "angleDeg": 360.0 },
+        "dimension_refs": { "count": "D7" },
+        "description": "Pola melingkar 4x EQUI-SP lubang baut Ø6"
+      },
+      {
+        "step": 9,
+        "id": "RootFillet",
+        "component": "SteppedFlange",
+        "operation": "fillet",
+        "parent": "HubBoss",
+        "reference": { "kind": "edge", "name": "flange_boss_neck_edge" },
+        "dimensions": { "radiusMm": 3.0 },
+        "dimension_refs": { "radiusMm": "D13" },
+        "description": "Fillet pangkal R3"
+      },
+      {
+        "step": 10,
+        "id": "FrontChamfer",
+        "component": "SteppedFlange",
+        "operation": "chamfer",
+        "parent": "HubBoss",
+        "reference": { "kind": "edge", "name": "top_outer_edge" },
+        "dimensions": { "distanceMm": 2.0, "angleDeg": 45.0 },
+        "dimension_refs": { "distanceMm": "D14", "angleDeg": "D14" },
+        "description": "Chamfer 2x45°"
+      }
+    ],
+    "assumptions": [
+      "Kedalaman counterbore Ø26 diasumsikan 6 mm karena tidak tertulis pada tampak potongan."
+    ]
+  }
+}

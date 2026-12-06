@@ -1,0 +1,524 @@
+{
+  "params": {
+    "base_width_mm": 72,
+    "base_depth_mm": 35,
+    "base_thickness_mm": 10,
+    "mount_spacing_mm": 48,
+    "mount_back_offset_mm": 23,
+    "mount_diameter_mm": 12,
+    "eye_center_height_mm": 60,
+    "head_diameter_mm": 30,
+    "head_thickness_mm": 13,
+    "eye_diameter_mm": 12,
+    "rear_step_depth_mm": 5,
+    "rear_step_height_mm": 6,
+    "rib_thickness_mm": 10,
+    "rib_angle_deg": 60,
+    "root_radius_mm": 15,
+    "head_rear_flush_with_base": true,
+    "stem_front_flush_with_head": true,
+    "front_corners_concentric": true
+  },
+  "info": {
+    "type": "part",
+    "path": "D:\\Syarif\\My Data\\web and apps\\S.I.G.E.R. CAD\\ai-orchestrator\\.cache\\reference-d93\\D93_Reference_Verified_1796512024.SLDPRT",
+    "units": "MMGS",
+    "configuration": "Default",
+    "features": 19,
+    "bodies": [
+      {
+        "id": "B1",
+        "name": "rib",
+        "type": "solid",
+        "volumeMm3": 42735.587,
+        "faces": 24
+      }
+    ],
+    "volumeMm3": 42735.587,
+    "areaMm2": 13361.3493,
+    "massKg": 0.042735587,
+    "centerOfMassMm": [
+      0,
+      21.926394,
+      3.686983
+    ],
+    "box": {
+      "min": [
+        -36,
+        0,
+        -17.5
+      ],
+      "max": [
+        36,
+        75,
+        17.5
+      ],
+      "size": [
+        72,
+        75,
+        35
+      ]
+    }
+  },
+  "faces": {
+    "faces": [
+      {
+        "id": "F1",
+        "surface": "plane",
+        "areaMm2": 210,
+        "pickMm": [
+          -36,
+          5.333333,
+          0.5
+        ],
+        "normal": [
+          -1,
+          0,
+          0
+        ],
+        "feature": "base",
+        "body": "rib"
+      },
+      {
+        "id": "F2",
+        "surface": "cylinder",
+        "areaMm2": 188.4956,
+        "pickMm": [
+          -30.000974,
+          6.666667,
+          -15.891742
+        ],
+        "axisOriginMm": [
+          -24,
+          10,
+          -5.5
+        ],
+        "axis": [
+          0,
+          -1,
+          0
+        ],
+        "radiusMm": 12,
+        "feature": "base",
+        "body": "rib"
+      },
+      {
+        "id": "F3",
+        "surface": "cylinder",
+        "areaMm2": 376.9911,
+        "pickMm": [
+          -26.536921,
+          6.666667,
+          -10.937282
+        ],
+        "axisOriginMm": [
+          -24,
+          10,
+          -5.5
+        ],
+        "axis": [
+          0,
+          1,
+          0
+        ],
+        "radiusMm": 6,
+        "feature": "mount_holes1",
+        "body": "rib"
+      },
+      {
+        "id": "F4",
+        "surface": "cylinder",
+        "areaMm2": 188.4956,
+        "pickMm": [
+          -25.697006,
+          10.630441,
+          9.833333
+        ],
+        "axisOriginMm": [
+          -30,
+          25,
+          12.5
+        ],
+        "axis": [
+          0,
+          0,
+          -1
+        ],
+        "radiusMm": 15,
+        "feature": "stem",
+        "body": "rib"
+      },
+      {
+        "id": "F5",
+        "surface": "plane",
+        "areaMm2": 480,
+        "pickMm": [
+          -17.666667,
+          6.666667,
+          -17.5
+        ],
+        "normal": [
+          0,
+          0,
+          -1
+        ],
+        "feature": "base",
+        "body": "rib"
+      },
+      {
+        "id": "F6",
+        "surface": "plane",
+        "areaMm2": 280,
+        "pickMm": [
+          -15,
+          36.666666,
+          9.833333
+        ],
+        "normal": [
+          -1,
+          0,
+          0
+        ],
+        "feature": "stem",
+        "body": "rib"
+      },
+      {
+        "id": "F7",
+        "surface": "plane",
+        "areaMm2": 360,
+        "pickMm": [
+          -11.999999,
+          6,
+          14.166667
+        ],
+        "normal": [
+          0,
+          1,
+          0
+        ],
+        "feature": "rear_step",
+        "body": "rib"
+      },
+      {
+        "id": "F8",
+        "surface": "plane",
+        "areaMm2": 586,
+        "pickMm": [
+          -9.401482,
+          10,
+          -6.684305
+        ],
+        "normal": [
+          0,
+          1,
+          0
+        ],
+        "feature": "base",
+        "body": "rib"
+      },
+      {
+        "id": "F9",
+        "surface": "cylinder",
+        "areaMm2": 490.0885,
+        "pickMm": [
+          -5.977285,
+          60.521602,
+          13.166667
+        ],
+        "axisOriginMm": [
+          0,
+          60,
+          12.5
+        ],
+        "axis": [
+          0,
+          0,
+          -1
+        ],
+        "radiusMm": 6,
+        "feature": "stem",
+        "body": "rib"
+      },
+      {
+        "id": "F10",
+        "surface": "plane",
+        "areaMm2": 419.1561,
+        "pickMm": [
+          -5,
+          22.701699,
+          -2.833333
+        ],
+        "normal": [
+          -1,
+          0,
+          0
+        ],
+        "feature": "rib",
+        "body": "rib"
+      },
+      {
+        "id": "F11",
+        "surface": "plane",
+        "areaMm2": 1531.1417,
+        "pickMm": [
+          -0.461342,
+          26.687996,
+          12.5
+        ],
+        "normal": [
+          0,
+          0,
+          1
+        ],
+        "feature": "rear_step",
+        "body": "rib"
+      },
+      {
+        "id": "F12",
+        "surface": "plane",
+        "areaMm2": 439.9998,
+        "pickMm": [
+          1.666667,
+          35.403399,
+          -2.833334
+        ],
+        "normal": [
+          0,
+          0.500000175,
+          -0.866025303
+        ],
+        "feature": "rib",
+        "body": "rib"
+      },
+      {
+        "id": "F13",
+        "surface": "plane",
+        "areaMm2": 419.1561,
+        "pickMm": [
+          5,
+          22.701699,
+          -2.833333
+        ],
+        "normal": [
+          1,
+          0,
+          0
+        ],
+        "feature": "rib",
+        "body": "rib"
+      },
+      {
+        "id": "F14",
+        "surface": "plane",
+        "areaMm2": 586,
+        "pickMm": [
+          9.333333,
+          10,
+          -6.166667
+        ],
+        "normal": [
+          0,
+          1,
+          0
+        ],
+        "feature": "base",
+        "body": "rib"
+      },
+      {
+        "id": "F15",
+        "surface": "plane",
+        "areaMm2": 1455.8517,
+        "pickMm": [
+          11.666666,
+          31.666666,
+          4.5
+        ],
+        "normal": [
+          0,
+          0,
+          -1
+        ],
+        "feature": "stem",
+        "body": "rib"
+      },
+      {
+        "id": "F16",
+        "surface": "plane",
+        "areaMm2": 593.761,
+        "pickMm": [
+          11.846717,
+          61.436385,
+          17.5
+        ],
+        "normal": [
+          0,
+          0,
+          1
+        ],
+        "feature": "head_shoulder",
+        "body": "rib"
+      },
+      {
+        "id": "F17",
+        "surface": "plane",
+        "areaMm2": 432,
+        "pickMm": [
+          11.999999,
+          2,
+          17.5
+        ],
+        "normal": [
+          0,
+          0,
+          1
+        ],
+        "feature": "base",
+        "body": "rib"
+      },
+      {
+        "id": "F18",
+        "surface": "plane",
+        "areaMm2": 2232,
+        "pickMm": [
+          12.73205,
+          0,
+          4.898718
+        ],
+        "normal": [
+          0,
+          -1,
+          0
+        ],
+        "feature": "base",
+        "body": "rib"
+      },
+      {
+        "id": "F19",
+        "surface": "cylinder",
+        "areaMm2": 848.23,
+        "pickMm": [
+          13.214628,
+          67.097437,
+          13.166667
+        ],
+        "axisOriginMm": [
+          0,
+          60,
+          12.5
+        ],
+        "axis": [
+          0,
+          0,
+          -1
+        ],
+        "radiusMm": 15,
+        "feature": "stem",
+        "body": "rib"
+      },
+      {
+        "id": "F20",
+        "surface": "plane",
+        "areaMm2": 280,
+        "pickMm": [
+          15,
+          48.333333,
+          9.833333
+        ],
+        "normal": [
+          1,
+          0,
+          0
+        ],
+        "feature": "stem",
+        "body": "rib"
+      },
+      {
+        "id": "F21",
+        "surface": "cylinder",
+        "areaMm2": 376.9911,
+        "pickMm": [
+          26.050864,
+          6.666667,
+          -11.138613
+        ],
+        "axisOriginMm": [
+          24,
+          10,
+          -5.5
+        ],
+        "axis": [
+          0,
+          1,
+          0
+        ],
+        "radiusMm": 6,
+        "feature": "mount_holes2",
+        "body": "rib"
+      },
+      {
+        "id": "F22",
+        "surface": "cylinder",
+        "areaMm2": 188.4956,
+        "pickMm": [
+          26.541723,
+          10.404099,
+          9.833333
+        ],
+        "axisOriginMm": [
+          30,
+          25,
+          12.5
+        ],
+        "axis": [
+          0,
+          0,
+          -1
+        ],
+        "radiusMm": 15,
+        "feature": "stem",
+        "body": "rib"
+      },
+      {
+        "id": "F23",
+        "surface": "cylinder",
+        "areaMm2": 188.4956,
+        "pickMm": [
+          29.306455,
+          6.666667,
+          -16.262971
+        ],
+        "axisOriginMm": [
+          24,
+          10,
+          -5.5
+        ],
+        "axis": [
+          0,
+          -1,
+          0
+        ],
+        "radiusMm": 12,
+        "feature": "base",
+        "body": "rib"
+      },
+      {
+        "id": "F24",
+        "surface": "plane",
+        "areaMm2": 210,
+        "pickMm": [
+          36,
+          5.333333,
+          6.5
+        ],
+        "normal": [
+          1,
+          0,
+          0
+        ],
+        "feature": "base",
+        "body": "rib"
+      }
+    ],
+    "total": 24
+  }
+}

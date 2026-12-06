@@ -46,7 +46,7 @@ public sealed class AdvancedFeatureTools(SwSession session)
 
     [McpServerTool(Name = "feature_loft", Title = "Loft (boss or cut)", ReadOnly = false, Destructive = false, Idempotent = false, OpenWorld = false)]
     [Description("Loft / blend / transition through closed profiles in order (sketches on separate planes, or faces), optionally with guide " +
-                 "curves; cut=true removes material. Verified: a loft without errors, the volume changed, and its faces pass through every " +
+                 "curves and end tangency; cut=true removes material. Verified: a loft without errors, the volume changed, and its faces pass through every " +
                  "profile; otherwise rolled back.")]
     public Task<string> FeatureLoft(
         IProgress<ProgressNotificationValue> progress,
@@ -54,6 +54,9 @@ public sealed class AdvancedFeatureTools(SwSession session)
         [Description(GuidesDesc)] EntityRef[]? guides = null,
         [Description(CutDesc)] bool cut = false,
         [Description("Close the loft from the last profile back to the first (3+ profiles).")] bool closed = false,
+        [Description("Start constraint: none (default) | normal (smooth normal to first profile).")] string? startTangency = null,
+        [Description("End constraint: none (default) | normal (smooth normal to last profile).")] string? endTangency = null,
+        [Description("Tangent weight scale (0.1 to 10, default 1.0) when start/end tangency is normal.")] double? tangentScale = null,
         [Description(MergeDesc)] bool merge = true,
         [Description(NameDesc)] string? name = null,
         [Description(KeepDesc)] bool keepOnFailure = false,
@@ -61,7 +64,9 @@ public sealed class AdvancedFeatureTools(SwSession session)
         CancellationToken cancellationToken = default) =>
         Output.Json(_svc.LoftAsync(new LoftRequest
         {
-            Doc = doc, Profiles = profiles, Guides = guides, Cut = cut, Closed = closed, Merge = merge, Name = name, KeepOnFailure = keepOnFailure,
+            Doc = doc, Profiles = profiles, Guides = guides, Cut = cut, Closed = closed,
+            StartTangency = startTangency, EndTangency = endTangency, TangentScale = tangentScale,
+            Merge = merge, Name = name, KeepOnFailure = keepOnFailure,
         }, cancellationToken), progress, "feature_loft");
 
     [McpServerTool(Name = "feature_helix", Title = "Helix / spiral", ReadOnly = false, Destructive = false, Idempotent = false, OpenWorld = false)]

@@ -4,6 +4,7 @@ import json
 import asyncio
 import atexit
 import ctypes
+import importlib
 import logging
 import mimetypes
 import os
@@ -61,6 +62,7 @@ from orchestrator import (
     get_sandbase_config,
     get_quota_summary,
     normalize_provider,
+    normalize_thinking_level,
     normalize_tier,
     parse_gemini_api_keys,
     parse_ninerouter_api_keys,
@@ -73,10 +75,68 @@ from clarification_answers import pending_questions, collect_answers, merge_answ
 from completion_feedback import build_completion_feedback
 from assembly_workflow import (ASSEMBLY_MODES, ASSEMBLY_FOLLOWUPS, assembly_followup_choice,
                                assembly_phase_issue, base_assembly_task_title, unique_saved_components)
+from siger_v5 import execute_v5_cad_turn, should_route_to_v5
 
 load_dotenv(dotenv_path=BASE_DIR / ".env")
 
-APP_VERSION = "4.0.22"
+APP_VERSION = "5.8.0"
+API_CAPABILITIES = {"clarification_choices": 1, "automatic_clarification_choices": 1,
+                    "technical_drawing_compiler": 3, "drawing_datum_audit": 1}
+_DEFAULT_EXECUTE_CAD_TURN = execute_cad_turn
+_DEFAULT_EXECUTE_V5_CAD_TURN = execute_v5_cad_turn
+_V5_MODULE_ORDER = (
+    "profile_geometry",
+    "siger_v5.dsl_schema",
+    "siger_v5.curved_link",
+    "siger_v5.ribbed_bracket",
+    "siger_v5.tapered_bracket",
+    "siger_v5.section_raster",
+    "siger_v5.datum_audit",
+    "siger_v5.clarification_choices",
+    "siger_v5.parametric_macros",
+    "siger_v5.compiler",
+    "siger_v5.drawing_normalizer",
+    "siger_v5.recovery",
+    "siger_v5.executor",
+    "siger_v5.cadtest_verifier",
+    "siger_v5.surgical_patcher",
+    "siger_v5.visual_critic",
+    "siger_v5.blueprint_reader",
+    "siger_v5.pipeline",
+    "siger_v5",
+)
+_LAST_V5_MTIME: float = max((p.stat().st_mtime for p in (BASE_DIR/'siger_v5').glob('*.py')),default=0.0)
+
+
+def _maybe_reload_v5_modules() -> tuple[Any, Any]:
+    """Hot-reload siger_v5 submodules when files on disk change (skipped when mocked in tests)."""
+    global _LAST_V5_MTIME, execute_v5_cad_turn, should_route_to_v5, _DEFAULT_EXECUTE_V5_CAD_TURN
+    if execute_v5_cad_turn is not _DEFAULT_EXECUTE_V5_CAD_TURN:
+        return should_route_to_v5, execute_v5_cad_turn
+    v5_dir = BASE_DIR / "siger_v5"
+    try:
+        mtimes = [p.stat().st_mtime for p in v5_dir.glob("*.py")]
+        pg = BASE_DIR / "profile_geometry.py"
+        if pg.is_file():
+            mtimes.append(pg.stat().st_mtime)
+        newest = max(mtimes) if mtimes else 0.0
+    except OSError:
+        return should_route_to_v5, execute_v5_cad_turn
+    if _LAST_V5_MTIME == 0.0:
+        _LAST_V5_MTIME = newest
+        return should_route_to_v5, execute_v5_cad_turn
+    if newest > _LAST_V5_MTIME:
+        for mod_name in _V5_MODULE_ORDER:
+            mod = sys.modules.get(mod_name)
+            if mod is not None:
+                importlib.reload(mod)
+        import siger_v5 as _v5_pkg
+        execute_v5_cad_turn = _v5_pkg.execute_v5_cad_turn
+        should_route_to_v5 = _v5_pkg.should_route_to_v5
+        _DEFAULT_EXECUTE_V5_CAD_TURN = execute_v5_cad_turn
+        _LAST_V5_MTIME = newest
+        print(f"[HOT-RELOAD] Modul siger_v5 diperbarui otomatis (mtime={newest:.0f}).", flush=True)
+    return should_route_to_v5, execute_v5_cad_turn
 
 IMAGE_MIME_BY_SUFFIX = {
     ".png": "image/png",
@@ -107,6 +167,9 @@ def _is_mutating_cad_tool(tool_name: str) -> bool:
             "doc_rebuild",
             "doc_cleanup",
             "cad_batch_execute",
+            "batch_execute_atomic",
+            "ref_plane",
+            "ref_axis",
             "feature_delete",
             "material_set",
             "appearance_set",
@@ -1076,7 +1139,10 @@ def pick_folder_native(initial_dir: str | None = None) -> str | None:
         root = tk.Tk()
         root.withdraw()
         root.attributes("-topmost", True)
+        root.lift()
+        root.focus_force()
         folder = filedialog.askdirectory(
+            parent=root,
             title="Pilih folder penyimpanan model — S.I.G.E.R. CAD",
             initialdir=initial_dir or os.getcwd(),
         )
@@ -1154,6 +1220,7 @@ async def get_quota():
 async def get_capabilities():
     from capabilities import capability_report
     return JSONResponse(content={**capability_report(t.name for t in state.mcp_tools),
+                                 "app_version": APP_VERSION, "api_capabilities": API_CAPABILITIES,
                                  "mcp_connected": state.is_connected}, headers=NO_CACHE_HEADERS)
 
 
@@ -1188,6 +1255,7 @@ async def get_app_state():
     return JSONResponse(
         content={
             "app_version": APP_VERSION,
+            "api_capabilities": API_CAPABILITIES,
             "app_id": "siger-cad",
             "repository_root": str(BASE_DIR.parent.resolve()),
             "mcp_connected": state.is_connected,
@@ -1369,6 +1437,91 @@ async def stop_execution():
     return {"status": "idle"}
 
 
+@app.post("/api/chat/clarification-choices")
+async def clarification_choices(chat_id: str = Form(...), question_id: str = Form(...),
+                                provider: str = Form("gemini"), model: str | None = Form(None)):
+    """Refresh one active question from its source image; no MCP/CAD session is opened."""
+    import orchestrator as legacy
+    from siger_v5.clarification_choices import enrich_choices
+    from siger_v5.pipeline import _extract_structured_call_from_gemini, _extract_structured_call_from_openai
+    if state.is_busy:
+        raise HTTPException(status_code=409, detail="Tunggu proses saat ini selesai.")
+    chat = storage.get_chat(chat_id)
+    if not chat:
+        raise HTTPException(status_code=404, detail="Chat tidak ditemukan.")
+    question = next((q for q in pending_questions(chat) if q.get("id") == question_id), None)
+    if not question:
+        raise HTTPException(status_code=409, detail="Pertanyaan sudah tidak aktif. Muat ulang chat.")
+    source = next((m for m in reversed(chat.get("messages", [])) if m.get("role") == "user" and m.get("images")), None)
+    if not source:
+        raise HTTPException(status_code=422, detail="Gambar sumber pertanyaan tidak tersedia.")
+    parts = [types.Part.from_text(text=str(source.get("text") or "") + "\n" + answers_context(recover_answers(chat)))]
+    for url in source["images"]:
+        image_path = UPLOADS_DIR / Path(url).name
+        if image_path.is_file():
+            parts.append(types.Part.from_bytes(data=image_path.read_bytes(), mime_type=resolve_image_mime_type(image_path.name)))
+    if len(parts) < 2:
+        raise HTTPException(status_code=422, detail="Berkas gambar sumber tidak tersedia.")
+    state.is_busy = True
+    async def on_event(*args, **kwargs):
+        pass
+    async def call(system, contents, spec):
+        selected = normalize_provider(provider)
+        if selected == "gemini":
+            response, _, _ = await legacy.generate_with_tier_fallback(client=state.genai_clients, contents=contents,
+                config=types.GenerateContentConfig(system_instruction=system, temperature=0.15,
+                    tools=[types.Tool(function_declarations=[types.FunctionDeclaration(name=spec["name"],
+                        description=spec["description"], parameters_json_schema=spec["parameters"])])],
+                    tool_config=types.ToolConfig(function_calling_config=types.FunctionCallingConfig(mode="ANY", allowed_function_names=[spec["name"]]))),
+                tier=normalize_tier(chat.get("tier")), on_event=on_event, timeout_seconds=120, iteration_number=1)
+            result = _extract_structured_call_from_gemini(response, spec["name"])
+        else:
+            cfg = legacy.get_openai_provider_config(selected, model_override=model)
+            response, _, _ = await legacy.generate_openai_completion(
+                messages=legacy._convert_history_to_openai_messages(contents, system, include_images=True),
+                openai_tools=[{"type": "function", "function": spec}], provider=selected,
+                api_keys=cfg["api_keys"], model_id=cfg["model"], base_url=cfg["base_url"],
+                display_name=cfg["display_name"], on_event=on_event, timeout_seconds=120, iteration_number=1,
+                reasoning_effort="medium")
+            result = _extract_structured_call_from_openai(response, spec["name"])
+        if not isinstance(result, dict):
+            raise ValueError("AI tidak mengembalikan pilihan jawaban.")
+        return result
+    try:
+        # Force a fresh proposal while preserving question identity and user drafts.
+        refreshed = await asyncio.wait_for(enrich_choices([{**question, "options": []}], call,
+            [types.Content(role="user", parts=parts)], evidence=(chat.get("component_analysis") or {}).get("blueprint_ledger")), timeout=125)
+        if not any(q.get("id") == question_id for q in pending_questions(chat)):
+            raise HTTPException(status_code=409, detail="Pertanyaan sudah tidak aktif.")
+        row = refreshed[0]
+        for pending in chat.get("pending_design_questions", []):
+            if pending.get("id") == question_id:
+                pending.update(row)
+        updated_event = False
+        for message in reversed(chat.get("messages", [])):
+            for event in reversed(message.get("tool_events", [])):
+                if (event.get("event") or event.get("type")) == "clarification":
+                    for saved in (event.get("data") or {}).get("questions", []):
+                        if saved.get("id") == question_id:
+                            saved.update(row)
+                            updated_event = True
+                    if updated_event:
+                        break
+            if updated_event:
+                break
+        for saved in (chat.get("design_clarification") or {}).get("questions", []):
+            if saved.get("id") == question_id:
+                saved.update(row)
+        storage.save()
+        return {"question": row}
+    except HTTPException:
+        raise
+    except Exception as exc:
+        raise HTTPException(status_code=502, detail=redact_api_keys(f"Pilihan AI belum tersedia: {exc}")) from exc
+    finally:
+        state.is_busy = False
+
+
 @app.post("/api/chat/stream")
 async def stream_chat(
     chat_id: str = Form(...),
@@ -1376,6 +1529,7 @@ async def stream_chat(
     design_answers: str | None = Form(None),
     prompt: str | None = Form(None),
     tier: str = Form("medium"),
+    thinking_level: str | None = Form(None),
     provider: str = Form("gemini"),
     model: str | None = Form(None),
     retry_from_message_id: str | None = Form(None),
@@ -1534,7 +1688,11 @@ async def stream_chat(
             chat["design_clarification"] = {"state": "reading", "questions": []}
             chat["pending_design_questions"] = []
             chat["thread_receipts"] = []
+            if multimodal_parts:
+                chat["v5_program"] = None
+                chat["v5_checkpoints"] = {}
             chat["component_analysis"] = None
+            chat["cad_engine"] = None
             chat["assembly_progress"] = {"parts": []}
             chat["assembly_mode"] = None
             chat["assembly_choice_pending"] = False
@@ -1613,6 +1771,11 @@ async def stream_chat(
         history_contents.append(types.Content(role="user", parts=user_turn_parts))
 
         normalized_tier = normalize_tier(tier)
+        normalized_thinking = (
+            normalize_thinking_level(thinking_level)
+            if thinking_level is not None and str(thinking_level).strip()
+            else None
+        )
         normalized_provider = normalize_provider(provider)
         if normalized_provider == "ninerouter" and effective_followup != "finish":
             await ensure_ninerouter_running_async(wait_ready_seconds=3.5)
@@ -1637,7 +1800,81 @@ async def stream_chat(
             state.is_busy = False
             state.active_turn_cancel = None
 
+    prior_cad_exists = bool(
+        reuse_design
+        or any(
+            ev.get("event") == "autosave"
+            or (
+                ev.get("event") == "tool_end"
+                and not (ev.get("data") or {}).get("is_error")
+                and _is_mutating_cad_tool(str((ev.get("data") or {}).get("tool") or ""))
+            )
+            for m in prior_messages
+            if m.get("role") == "assistant"
+            for ev in (m.get("tool_events") or [])
+        )
+    )
+    prior_messages_have_cad = False if (bool(multimodal_parts) and not reuse_design) else prior_cad_exists
+
+    prior_engine_was_v5 = bool(
+        chat.get("cad_engine") == "siger_v5"
+        or
+        (chat.get("component_analysis") or {}).get("engine") == "siger_v5"
+        or chat.get("v5_program")
+        or any(
+            ev.get("event") == "error" and str((ev.get("data") or {}).get("code", "")).startswith("v5_")
+            for m in prior_messages if m.get("role") == "assistant"
+            for ev in (m.get("tool_events") or [])
+        )
+        or any(
+            (ev.get("data") or {}).get("engine") == "siger_v5"
+            for m in prior_messages
+            if m.get("role") == "assistant"
+            for ev in (m.get("tool_events") or [])
+            if ev.get("event") in {"component_analysis", "engine_selected"}
+        )
+    )
+    saved_v5_program = chat.get("v5_program") if isinstance(chat.get("v5_program"), dict) else None
+
     async def run_turn(**kwargs):
+        route_fn, exec_v5_fn = _maybe_reload_v5_modules()
+        use_v5 = (
+            execute_cad_turn is _DEFAULT_EXECUTE_CAD_TURN
+            and route_fn(
+                prompt_text=message,
+                has_images=bool(kwargs.get("has_images")),
+                resume_existing_model=bool(kwargs.get("resume_existing_model")),
+                assembly_followup=kwargs.get("assembly_followup"),
+                retry_context=kwargs.get("retry_context"),
+                prior_messages_have_cad=prior_messages_have_cad,
+                has_v5_program=bool(saved_v5_program and not bool(multimodal_parts)),
+                prior_engine_was_v5=prior_engine_was_v5,
+            )
+        )
+        if use_v5:
+            chat["cad_engine"] = "siger_v5"
+            storage.save()
+            async for event in exec_v5_fn(
+                client=kwargs["client"],
+                session=kwargs["session"],
+                history=kwargs["history"],
+                project_folder=kwargs.get("project_folder"),
+                project_context_summary=kwargs.get("project_context_summary"),
+                tier=kwargs.get("tier", "medium"),
+                provider=kwargs.get("provider", "gemini"),
+                openai_model=kwargs.get("openai_model"),
+                stop_event=kwargs.get("stop_event"),
+                mcp_tools=kwargs.get("mcp_tools"),
+                thinking_level=kwargs.get("thinking_level"),
+                previous_program=(saved_v5_program if not multimodal_parts else None),
+                is_retry=bool(kwargs.get("retry_context")),
+                recovery_checkpoints=chat.get("v5_checkpoints") if not multimodal_parts else None,
+                previous_ledger=(chat.get("component_analysis") or {}).get("blueprint_ledger") if not multimodal_parts else None,
+                clarification_context=answers_context(chat["design_answers"]) if reuse_design and chat.get("design_answers") else None,
+                resume_source_image=bool(prior_engine_was_v5 and not saved_v5_program and not multimodal_parts),
+            ):
+                yield event
+            return
         async for event in execute_cad_turn(**kwargs):
             yield event
 
@@ -1681,6 +1918,9 @@ async def stream_chat(
                 thread_receipts=chat.get("thread_receipts", []) if reuse_design else [],
                 clarification_resolved=bool(reuse_design and clarification_complete(chat)),
                 autonomous_design=True,
+                require_feature_plan=True,
+                multi_pass_vision=True,
+                **({"thinking_level": normalized_thinking} if normalized_thinking else {}),
             ):
                 ev_type = ev.get("event")
                 ev_data = ev.get("data", {})
@@ -1699,8 +1939,16 @@ async def stream_chat(
                     chat["assembly_followup_pending"] = False
                     chat["assembly_followup_action"] = None
                     storage.save()
+                if ev_type == "engine_selected":
+                    chat["cad_engine"] = ev_data.get("engine")
+                    storage.save()
+                if ev_type == "v5_checkpoint":
+                    chat.setdefault("v5_checkpoints", {})[ev_data["component"]] = ev_data
+                    storage.save()
                 if ev_type == "component_analysis":
                     chat["component_analysis"] = ev_data
+                    if isinstance(ev_data.get("v5_program"), dict):
+                        chat["v5_program"] = ev_data["v5_program"]
                     if ev_data.get('autonomous'):
                         effective_assembly_mode = ev_data.get('assembly_mode')
                         chat['design_clarification'] = {'state': 'autonomous', 'questions': []}
@@ -1737,6 +1985,12 @@ async def stream_chat(
                     "plan_update",
                     "clarification",
                     "component_analysis",
+                    "engine_selected",
+                    "phase_timing",
+                    "blueprint_diagnostic",
+                    "synthesis_diagnostic",
+                    "native_source_verification",
+                    "visual_verification",
                     "blueprint_analysis",
                     "visual_review",
                     "thread_verification",
@@ -1943,6 +2197,77 @@ async def _graceful_shutdown_worker() -> None:
             os.kill(os.getpid(), signal.SIGTERM)
         except Exception:
             pass
+
+
+@app.post("/api/cad/inspect")
+async def inspect_active_cad_model(request: Request, payload: dict[str, Any] = {}):
+    if not _is_localhost_request(request):
+        raise HTTPException(status_code=403, detail="Hanya tersedia dari localhost.")
+    if state.is_busy:
+        raise HTTPException(status_code=409, detail="Server sedang sibuk menjalankan turn CAD.")
+    if not state.is_connected or not state.session:
+        await try_connect_mcp(timeout=4.0, active_project_folder=storage.get_active_project_folder())
+    if not state.session:
+        raise HTTPException(status_code=503, detail="MCP belum terhubung.")
+
+    async def _call_json(tool_name: str, args: dict[str, Any]) -> tuple[Any, bool]:
+        res = await state.session.call_tool(tool_name, arguments=args)
+        txts = [getattr(c, "text", "") for c in (res.content or []) if getattr(c, "type", "") == "text"]
+        joined = "\n".join(t for t in txts if t).strip()
+        is_err = bool(getattr(res, "is_error", getattr(res, "isError", False)))
+        try:
+            return json.loads(joined), is_err
+        except Exception:
+            return {"raw": joined}, is_err
+
+    sw_status, _ = await _call_json("sw_status", {})
+    docs, _ = await _call_json("doc_list", {})
+    doc_ref=payload.get('doc') or sw_status.get('targetDocument') or sw_status.get('activeDocument')
+    target={'doc':doc_ref} if doc_ref else {}
+    info, info_err = await _call_json("model_info", target)
+    if info_err:
+        raise HTTPException(status_code=502,detail={'message':'Model inspection failed.','native_result':info})
+    feats, _ = await _call_json("feature_list", {**target,"includeSystem": False})
+    bodies, _ = await _call_json("body_list", target)
+    faces, _ = await _call_json("face_list", {**target,"limit": 500})
+    check, _ = await _call_json("model_check", target)
+
+    out_dir_raw = str(payload.get("out_dir") or "").strip()
+    tag = str(payload.get("tag") or "inspect").strip()
+    saved_renders: dict[str, str] = {}
+    if out_dir_raw and not info_err:
+        out_dir = Path(out_dir_raw).resolve()
+        out_dir.mkdir(parents=True, exist_ok=True)
+        for v_name in ("iso", "front", "back", "top", "right", "left"):
+            res = await state.session.call_tool(
+                "view_screenshot",
+                arguments={**target,"view": v_name, "maxSizePx": 960, "zoomToFit": True},
+            )
+            for blk in res.content or []:
+                if getattr(blk, "type", "") == "image" and getattr(blk, "data", None):
+                    vp = out_dir / f"render_{tag}_{v_name}.png"
+                    vp.write_bytes(base64.b64decode(blk.data))
+                    saved_renders[v_name] = str(vp)
+
+    if bool(payload.get("close_after", False)):
+        await state.session.call_tool("doc_close", arguments={"save": False})
+
+    result = {
+        "sw_status": sw_status,
+        "docs": docs,
+        "model_info": info,
+        "bodies": bodies,
+        "feature_list": feats,
+        "model_check": check,
+        "faces": faces,
+        "renders": saved_renders,
+    }
+    if out_dir_raw:
+        (Path(out_dir_raw).resolve() / f"brep_inspection_{tag}.json").write_text(
+            json.dumps(result, ensure_ascii=False, indent=2),
+            encoding="utf-8",
+        )
+    return JSONResponse(content=result, headers=NO_CACHE_HEADERS)
 
 
 @app.post("/api/shutdown")

@@ -167,12 +167,36 @@ def _clean_strict_mcp_args(
                 working["base"] = coerced
 
     elif normalized_tool == "feature_loft":
-        if isinstance(working.get("profiles"), list):
-            working["profiles"] = [
-                _coerce_entity_ref_value(p) if isinstance(p, str) else p
-                for p in working["profiles"]
-                if p not in (None, "")
+        for list_key in ("profiles", "guides"):
+            if isinstance(working.get(list_key), list):
+                working[list_key] = [
+                    _coerce_entity_ref_value(p) if isinstance(p, str) else p
+                    for p in working[list_key]
+                    if p not in (None, "")
+                ]
+
+    elif normalized_tool == "feature_deform":
+        if isinstance(working.get("faces"), list):
+            working["faces"] = [
+                _coerce_entity_ref_value(f) if isinstance(f, str) else f
+                for f in working["faces"]
+                if f not in (None, "")
             ]
+        for ref_key in ("body", "tool"):
+            if isinstance(working.get(ref_key), str):
+                coerced = _coerce_entity_ref_value(working[ref_key])
+                if coerced:
+                    working[ref_key] = coerced
+
+    elif normalized_tool == "feature_revolve":
+        axis_val = working.get("axis")
+        axis_name = ""
+        if isinstance(axis_val, str):
+            axis_name = axis_val.strip().lower().replace("-", "_").replace(" ", "_")
+        elif isinstance(axis_val, dict) and set(axis_val.keys()) <= {"name", "type"}:
+            axis_name = str(axis_val.get("name") or "").strip().lower().replace("-", "_").replace(" ", "_")
+        if axis_name in {"auto", "centerline", "$centerline", "revolve_axis", "sumbu", "sumbu_putar"}:
+            working.pop("axis", None)
 
     cleaned: dict[str, Any] = {}
     for k, v in working.items():

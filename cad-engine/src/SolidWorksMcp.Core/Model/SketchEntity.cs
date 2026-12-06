@@ -20,7 +20,7 @@ public sealed class SketchEntity
     [Description("polyline/spline: points in order.")]
     public double[][]? Points { get; set; }
 
-    [Description("polyline: close the loop (last point back to the first).")]
+    [Description("polyline/spline: close the loop (last point back to the first).")]
     public bool? Closed { get; set; }
 
     [Description("rectangle: two opposite corners [[x1,y1],[x2,y2]].")]

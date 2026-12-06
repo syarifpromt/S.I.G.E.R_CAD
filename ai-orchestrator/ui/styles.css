@@ -1487,8 +1487,10 @@ body.theme-dark .siger-logo {
 /* Action Row (Slim, No Internal Divider) */
 .composer-action-row {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
+  gap: 6px;
   padding-top: 2px;
 }
 
@@ -1496,6 +1498,12 @@ body.theme-dark .siger-logo {
   display: flex;
   align-items: center;
   gap: 6px;
+}
+
+.action-right {
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  margin-left: auto;
 }
 
 .icon-action-btn {
@@ -1537,6 +1545,7 @@ body.theme-dark .siger-logo {
   align-items: center;
   gap: 5px;
   height: 28px;
+  max-width: 196px;
   padding: 0 9px;
   border-radius: 999px;
   background: var(--bg-subtle);
@@ -1564,6 +1573,8 @@ body.theme-dark .siger-logo {
 .trigger-tier-label {
   font-weight: 600;
   letter-spacing: -0.01em;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 .trigger-chevron {
@@ -1933,6 +1944,12 @@ body.theme-dark .model-popover {
   gap: 8px;
 }
 
+.thinking-popover-section {
+  margin-top: 10px;
+  padding-top: 10px;
+  border-top: 1px solid var(--border-subtle);
+}
+
 .popover-model-meta {
   display: flex;
   align-items: center;
@@ -2095,6 +2112,18 @@ body.theme-dark .model-popover {
 
 .tier-label-btn:hover {
   color: var(--text-primary);
+}
+
+.tier-slider-track.is-disabled {
+  opacity: 0.45;
+  pointer-events: none;
+  cursor: not-allowed;
+}
+
+.tier-stop:disabled,
+.tier-label-btn:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
 }
 
 .tier-label-btn.active {
@@ -2518,3 +2547,27 @@ textarea:focus-visible,
     transition-duration: 0.01ms !important;
   }
 }
+
+
+/* Inline clarification uses the same palette as the chat. */
+.dimension-card { margin-top: 16px; padding: 18px; border: 1px solid var(--border-subtle); border-radius: 14px; background: var(--bg-card); color: var(--text-primary); width: 100%; min-width: 0; }
+.dimension-card-eyebrow { color: var(--text-muted); font-size: 10px; font-weight: 600; letter-spacing: .06em; margin-bottom: 10px; }
+.dimension-card h3 { font-size: 14px; line-height: 1.5; margin: 0 0 8px; overflow-wrap: anywhere; }
+.dimension-reason, .dimension-summary { color: var(--text-secondary); font-size: 12px; margin: 8px 0 12px; }
+.dimension-choices { display: grid; gap: 8px; margin-top: 14px; }
+.dimension-choice { display: flex; flex-direction: column; align-items: flex-start; gap: 5px; padding: 12px; border: 1px solid var(--border-subtle); border-radius: 10px; background: var(--bg-surface); color: var(--text-primary); font: inherit; text-align: left; cursor: pointer; overflow-wrap: anywhere; }
+.dimension-choice:hover { background: var(--bg-hover); }
+.dimension-choice[aria-pressed=true] { border-color: var(--mono-active); background: var(--bg-subtle); box-shadow: inset 0 0 0 1px var(--mono-active); }
+.dimension-choice small { background: var(--badge-bg); color: var(--badge-text); padding: 2px 6px; border-radius: 4px; font-size: 10px; }
+.dimension-card textarea { margin-top: 10px; width: 100%; padding: 10px; border: 1px solid var(--border-strong); border-radius: 8px; background: var(--bg-surface); color: var(--text-primary); font: inherit; resize: vertical; }
+.dimension-answer-actions { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 8px; margin-top: 12px; }
+.dimension-answer-actions button { padding: 9px 12px; border: 1px solid var(--border-subtle); border-radius: 8px; background: var(--btn-secondary-bg); color: var(--btn-secondary-text); font: inherit; cursor: pointer; }
+.dimension-answer-actions .dimension-next { background: var(--btn-primary-bg); color: var(--btn-primary-text); }
+.dimension-card button:disabled { opacity: .45; cursor: default; }
+.dimension-card :is(button,textarea):focus-visible { outline: 2px solid var(--mono-active); outline-offset: 3px; }
+.dimension-error { color: var(--mono-alert-text); font-size: 12px; }
+
+.dimension-recommended-badge { display: inline-flex; align-items: center; gap: 5px; }
+.dimension-recommended-badge svg { width: 12px; height: 12px; fill: currentColor; flex-shrink: 0; }
+.dimension-option-reason { font-size: 11px; color: var(--text-secondary); }
+.dimension-prepare { margin-top: 12px; padding: 8px 10px; border: 1px solid var(--border-subtle); border-radius: 8px; background: var(--btn-secondary-bg); color: var(--btn-secondary-text); font: inherit; cursor: pointer; }

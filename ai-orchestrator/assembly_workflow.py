@@ -3,7 +3,7 @@ import re
 import ntpath
 import copy
 
-ASSEMBLY_MODES = {"unified", "assembly"}
+ASSEMBLY_MODES = {"unified", "multibody", "assembly"}
 
 
 def component_file_key(path: str) -> str:
@@ -84,7 +84,7 @@ def normalize_component_analysis(value: dict) -> dict:
         raise ValueError("Analisis harus memuat minimal satu komponen.")
     result = {"summary": str(value.get("summary") or ""), "components": components,
               "component_count": sum(c["quantity"] for c in components)}
-    for key in ("image_kind", "drawing_reading", "drawing_source", "autonomous", "assembly_mode", "assumptions", "blueprint", "view_mapping", "shape_checks", "spatial_reviewed", "source_observations", "source_extents_mm"):
+    for key in ("image_kind", "drawing_reading", "drawing_source", "autonomous", "assembly_mode", "assumptions", "blueprint", "view_mapping", "shape_checks", "spatial_reviewed", "source_observations", "source_extents_mm", "locked_dimension_table", "detected_views", "design_brief", "initial_feature_plan"):
         if key in value:
             result[key] = copy.deepcopy(value[key])
     return result
@@ -151,6 +151,10 @@ S.I.G.E.R. CAD v4 — MULTI-KOMPONEN DAN ASSEMBLY:
   Bangun semua bentuk di dokumen yang sama, gunakan merge=true dan bila perlu body_combine operation='add'.
   DILARANG membuka part kedua, membuat .SLDASM, atau memanggil asm_*. Verifikasi model_info: tepat satu solid body.
   Jangan melaporkan sukses bila geometri masih terpisah; laporkan bila penyatuan geometris tidak memungkinkan.
+- Jika pilihan 'multibody': buat SATU dokumen part .SLDPRT yang berisi beberapa solid body terpisah (`merge: false`)
+  untuk komponen berbeda warna/bagian pada produk terintegrasi (mis. bodi mouse + roda gulir + tombol DPI,
+  atau bodi botol bening + collar + tutup biru). DILARANG membuka part kedua, membuat .SLDASM, atau memanggil `asm_*`.
+  Setelah semua body selesai, panggil `body_list` lalu terapkan `appearance_set` pada masing-masing body agar visual realistis.
 - Jika pilihan 'assembly' (Ya): buat komponen pertama sampai selesai, bersihkan, rebuild dan simpan .SLDPRT;
   BARU buka dokumen part kedua dan seterusnya. Setelah SEMUA part tersimpan, buka dokumen assembly dan rakit otomatis.
 - AI membuat semua komponen dari awal, termasuk baut, mur, bearing dan komponen standar.

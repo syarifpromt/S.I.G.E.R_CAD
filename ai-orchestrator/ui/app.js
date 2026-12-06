@@ -37,6 +37,34 @@
     },
   };
 
+  const THINKING_LEVELS = ["low", "medium", "high"];
+  const THINKING_META = {
+    low: {
+      label: "Low",
+      shortLabel: "Low",
+      thinkingHint: "Penalaran cepat & ringan",
+    },
+    medium: {
+      label: "Medium",
+      shortLabel: "Med",
+      thinkingHint: "Penalaran seimbang",
+    },
+    high: {
+      label: "High",
+      shortLabel: "High",
+      thinkingHint: "Penalaran mendalam & teliti",
+    },
+  };
+
+  function normalizeThinkingLevel(level) {
+    const key = String(level || "medium").trim().toLowerCase();
+    if (key === "low" || key === "rendah" || key === "minimal" || key === "min") return "low";
+    if (key === "high" || key === "hight" || key === "tinggi" || key === "ultra_high" || key === "xhigh" || key === "max") {
+      return "high";
+    }
+    return "medium";
+  }
+
   function normalizeTier(tier) {
     const key = String(tier || "medium").trim().toLowerCase();
     if (key === "standard" || key === "med") return "medium";
@@ -86,6 +114,7 @@
     savedPartName: null,
     selectedProvider: normalizeProvider(localStorage.getItem("siger_provider") || "ninerouter"),
     selectedTier: normalizeTier(localStorage.getItem("siger_tier") || "medium"),
+    selectedThinkingLevel: normalizeThinkingLevel(localStorage.getItem("siger_thinking_level") || "medium"),
     geminiConfigured: false,
     deepseek: {
       configured: false,
@@ -128,7 +157,13 @@
       running: false,
       model: "SIGER_CAD",
       displayName: "9Router (Lokal)",
-      models: ["SIGER_CAD"],
+      models: [
+        "SIGER_CAD",
+        "ag/gemini-4-hydrogen",
+        "gemini/gemini-4-hydrogen",
+        "gemini/gemini-3.8-flash",
+        "cx/gpt-6-luna",
+      ],
       keyCount: 0,
       dashboardUrl: "",
     },
@@ -136,11 +171,13 @@
     selectedNinerouterModel: localStorage.getItem("siger_ninerouter_model") || "",
     modelPopoverOpen: false,
     sliderDragging: false,
+    thinkingSliderDragging: false,
     suppressNextOutsideClick: false,
     theme: localStorage.getItem("siger_theme") || "dark",
     isCompact: localStorage.getItem("siger_compact") !== "false",
     planTasks: [],
     liveModelName: null,
+    liveThinkingLevel: null,
     liveIteration: 0,
     maxIterations: 30,
     toolDurationSeconds: 0,
@@ -246,8 +283,16 @@
     tierTrackRail: document.getElementById("tier-track-rail"),
     tierTrackFill: document.getElementById("tier-track-fill"),
     tierSliderThumb: document.getElementById("tier-slider-thumb"),
-    tierStops: Array.from(document.querySelectorAll(".tier-stop")),
-    tierLabelBtns: Array.from(document.querySelectorAll(".tier-label-btn")),
+    tierStops: Array.from(document.querySelectorAll("#gemini-settings-section .tier-stop")),
+    tierLabelBtns: Array.from(document.querySelectorAll("#gemini-settings-section .tier-label-btn")),
+    thinkingSliderSection: document.getElementById("thinking-slider-section"),
+    thinkingSliderHint: document.getElementById("thinking-slider-hint"),
+    thinkingSliderTrack: document.getElementById("thinking-slider-track"),
+    thinkingTrackRail: document.getElementById("thinking-track-rail"),
+    thinkingTrackFill: document.getElementById("thinking-track-fill"),
+    thinkingSliderThumb: document.getElementById("thinking-slider-thumb"),
+    thinkingStops: Array.from(document.querySelectorAll("#thinking-slider-section .thinking-stop")),
+    thinkingLabelBtns: Array.from(document.querySelectorAll("#thinking-slider-section .thinking-label-btn")),
     btnSendStop: document.getElementById("btn-send-stop"),
     imageModal: document.getElementById("image-modal"),
     modalImage: document.getElementById("modal-image"),
@@ -279,6 +324,7 @@
     applyTheme(state.theme);
     applyCompactMode(state.isCompact);
     setSelectedTier(state.selectedTier, { persist: false });
+    setSelectedThinkingLevel(state.selectedThinkingLevel, { persist: false });
     setSelectedProvider(state.selectedProvider, { persist: false });
     renderDeepSeekSettings();
     renderNaraRouterSettings();
@@ -350,6 +396,9 @@
       const res = await fetch("/api/state", { cache: "no-store" });
       if (!res.ok) throw new Error("Gagal mengambil state aplikasi");
       const data = await res.json();
+
+      state.backendVersion = data.app_version;
+      state.backendCapabilities = data.api_capabilities || {};
 
       // Update Project info
       const wasServerBusy = state.serverBusy;
@@ -806,6 +855,10 @@
       content.hidden = Array.isArray(toolEvents) && toolEvents.some((ev) => (ev.event || ev.type) === "clarification"
         && ev.data?.questions?.some((q) => q.id === "assembly_mode")
         && String(ev.data.intro || "").trim() === String(text || "").trim());
+      {
+        const clarification = [...(toolEvents || [])].reverse().find(ev => (ev.event || ev.type) === "clarification");
+        if (clarification) attachDimensionAnswers(content, clarification.data, !isLastMessage);
+      }
       row.appendChild(content);
 
       const feedback = [...(toolEvents || [])].reverse()
@@ -849,7 +902,7 @@
       return { statusClass: "stopped", iconText: "—", labelText: "Desain dihentikan" };
     }
     if (explicitStatus === "waiting_user_clarification") {
-      return { statusClass: "waiting", iconText: "\u25cb", labelText: "Menunggu konfirmasi" };
+      return { statusClass: "waiting", iconText: "\u25cb", labelText: "Menunggu ukuran" };
     }
     if (hitIterationLimit) {
       return {
@@ -883,7 +936,7 @@
     button.type = "button";
     button.className = "retry-turn-btn";
     button.dataset.retryMessageId = messageId;
-    button.textContent = "Coba lagi";
+    button.textContent = "Lanjutkan perbaikan";
     button.title = "Lanjutkan dari progres terakhir";
     actions.appendChild(button);
     container.appendChild(actions);
@@ -1050,6 +1103,146 @@
     return "Spesifikasi desain dikonfirmasi.";
   }
 
+  let pendingDimensionPopup = null;
+
+  function attachDimensionAnswers(container, data, historyOnly = false) {
+    const questions = (data?.questions || []).filter(q => String(q.id).startsWith("dimension_")).slice(0, 3);
+    if (!questions.length || container.querySelector(".dimension-card")) return;
+    const chatId = state.activeChatId;
+    const key = "siger-dimensions:" + chatId + ":" + JSON.stringify(questions.map(q => [q.id, q.question]));
+    let draft;
+    try { draft = JSON.parse(localStorage.getItem(key) || "null"); } catch (_) {}
+    draft = draft || { index: 0, answers: {}, custom: {}, selected: {}, submitted: false };
+    if (historyOnly && !draft.submitted) return;
+    if (!historyOnly) localStorage.setItem("siger-active-dimensions:" + chatId, key);
+    const card = document.createElement("section");
+    card.className = "dimension-card";
+    card.setAttribute("aria-label", "Klarifikasi desain");
+    container.appendChild(card);
+    let sending = false;
+    const save = () => { try { localStorage.setItem(key, JSON.stringify(draft)); } catch (_) {} };
+    const text = (tag, value, cls) => {
+      const node = document.createElement(tag); node.textContent = value;
+      if (cls) node.className = cls;
+      card.appendChild(node); return node;
+    };
+    const render = () => {
+      card.replaceChildren();
+      if (draft.submitted) {
+        text("p", "Jawaban terkonfirmasi", "dimension-card-eyebrow");
+        for (const q of questions) text("p", q.question + " ? " + draft.answers[q.id], "dimension-summary");
+        return;
+      }
+      const i = Math.min(draft.index, questions.length - 1), q = questions[i];
+      text("p", `KLARIFIKASI DESAIN ? ${i + 1} / ${questions.length}`, "dimension-card-eyebrow");
+      text("h3", q.question);
+      if (q.why_needed || q.recommendation_reason) text("p", q.why_needed || q.recommendation_reason, "dimension-reason");
+      const choices = document.createElement("div"); choices.className = "dimension-choices";
+      choices.setAttribute("role", "group"); choices.setAttribute("aria-label", "Pilihan jawaban"); card.appendChild(choices);
+      const options = (q.options || []).filter(o => o && o.value).map(o => ({...o}));
+      if (q.recommended_answer && !options.some(o => o.value === q.recommended_answer))
+        options.unshift({label: q.recommended_answer, value: q.recommended_answer, recommended: true});
+      const bestValues = [...new Set(options.filter(o => o.recommended || o.value === q.recommended_answer).map(o => o.value))];
+      for (const option of options) option.recommended = bestValues.length === 1 && option.value === bestValues[0];
+      options.sort((a, b) => Number(b.recommended) - Number(a.recommended));
+      options.push({label: "Tulis jawaban sendiri", value: "__custom"});
+      for (const option of options) {
+        const button = document.createElement("button"); button.type = "button";
+        button.className = "dimension-choice";
+        button.setAttribute("aria-pressed", String(draft.selected[q.id] === option.value));
+        const label = document.createElement("span"); label.textContent = option.label || option.value; button.appendChild(label);
+        if (option.recommended) {
+          const badge = document.createElement("small"); badge.className = "dimension-recommended-badge";
+          const star = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+          star.setAttribute("viewBox", "0 0 24 24"); star.setAttribute("aria-hidden", "true");
+          const path = document.createElementNS("http://www.w3.org/2000/svg", "path");
+          path.setAttribute("d", "m12 3 2.8 5.7 6.2.9-4.5 4.4 1.1 6.2-5.6-3-5.6 3 1.1-6.2L3 9.6l6.2-.9Z");
+          star.appendChild(path); badge.appendChild(star);
+          badge.appendChild(document.createTextNode("Rekomendasi AI")); button.appendChild(badge);
+        }
+        if (option.reason) { const reason = document.createElement("span"); reason.className = "dimension-option-reason"; reason.textContent = option.reason; button.appendChild(reason); }
+        button.addEventListener("click", () => {
+          draft.selected[q.id] = option.value;
+          draft.answers[q.id] = option.value === "__custom" ? (draft.custom[q.id] || "") : option.value;
+          save(); render(); if (option.value === "__custom") card.querySelector("textarea")?.focus();
+        }); choices.appendChild(button);
+      }
+      if (options.length <= 2 && !draft.submitted) {
+        const status = text("p", q.choices_unavailable_reason || "Menyiapkan pilihan jawaban AI?", "dimension-reason");
+        const prepare = document.createElement("button"); prepare.type = "button"; prepare.className = "dimension-prepare";
+        prepare.textContent = "Coba siapkan pilihan lagi";
+        prepare.hidden = !q._choicesAttempted;
+        const load = async () => {
+          if (chatId !== state.activeChatId || !card.isConnected || sending || q._choicesLoading) return;
+          if (state.isGenerating || state.serverBusy) {
+            setTimeout(load, 750); return;
+          }
+          q._choicesLoading = true; q._choicesAttempted = true;
+          prepare.disabled = true; prepare.hidden = true; status.textContent = "Menyiapkan pilihan jawaban AI?";
+          try {
+            const capabilityResponse = await fetch("/api/capabilities", {cache: "no-store"});
+            if (!capabilityResponse.ok) throw new Error("Backend yang berjalan belum mendukung pilihan AI. Jalankan backend terbaru, lalu muat ulang panel.");
+            const capability = await capabilityResponse.json();
+            if (!capability.api_capabilities?.clarification_choices) throw new Error("Backend dan panel belum cocok. Muat ulang backend terbaru.");
+            const form = new FormData(); form.append("chat_id", chatId); form.append("question_id", q.id);
+            form.append("provider", state.selectedProvider || "gemini");
+            const providerState = state[state.selectedProvider];
+            const model = state.selectedProvider === "ninerouter" ? (state.selectedNinerouterModel || providerState?.model) : providerState?.model;
+            if (model) form.append("model", model);
+            const response = await fetch("/api/chat/clarification-choices", {method: "POST", body: form});
+            const result = await response.json();
+            if (!response.ok) throw new Error(response.status === 404
+              ? "Endpoint pilihan AI belum tersedia pada backend aktif. Jalankan ulang backend terbaru."
+              : (result.detail || "Pilihan AI belum berhasil disiapkan. Coba kembali."));
+            if (chatId !== state.activeChatId || !card.isConnected) return;
+            Object.assign(q, result.question); q._choicesLoading = false;
+            if (!q.options?.length && !q.choices_unavailable_reason)
+              q.choices_unavailable_reason = "AI belum mengembalikan pilihan. Coba siapkan pilihan lagi atau isi jawaban sendiri.";
+            render();
+          } catch (failure) {
+            q._choicesLoading = false; prepare.disabled = false; prepare.hidden = false;
+            status.textContent = failure.message;
+          }
+        };
+        prepare.addEventListener("click", load); card.appendChild(prepare);
+        if (!q._choicesAttempted) setTimeout(() => { if (!q._choicesAttempted) load(); }, 0);
+        else if (!q._choicesLoading) prepare.hidden = false;
+      }
+      if (draft.selected[q.id] === "__custom") {
+        const input = document.createElement("textarea"); input.rows = 3; input.maxLength = 8000;
+        input.setAttribute("aria-label", "Jawaban Anda"); input.placeholder = "Isi ukuran, satuan, atau interpretasi Anda";
+        input.value = draft.custom[q.id] || "";
+        input.addEventListener("input", () => { draft.custom[q.id] = input.value; draft.answers[q.id] = input.value.trim(); save(); });
+        card.appendChild(input);
+      }
+      const error = text("p", "", "dimension-error"); error.setAttribute("role", "alert");
+      const actions = document.createElement("div"); actions.className = "dimension-answer-actions"; card.appendChild(actions);
+      const back = document.createElement("button"); back.type = "button"; back.textContent = "Kembali"; back.disabled = i === 0 || sending;
+      back.addEventListener("click", () => { draft.index--; save(); render(); }); actions.appendChild(back);
+      const next = document.createElement("button"); next.type = "button"; next.className = "dimension-next";
+      next.textContent = i === questions.length - 1 ? "Konfirmasi dan lanjutkan model" : "Lanjut"; next.disabled = sending;
+      next.addEventListener("click", async () => {
+        if (chatId !== state.activeChatId || sending) return;
+        if (localStorage.getItem("siger-active-dimensions:" + chatId) !== key) {
+          error.textContent = "Pertanyaan ini sudah diganti. Gunakan kartu terbaru."; return;
+        }
+        if (!draft.answers[q.id]?.trim()) { error.textContent = "Pilih opsi atau tulis jawaban terlebih dahulu."; return; }
+        if (i < questions.length - 1) { draft.index++; save(); render(); return; }
+        if (questions.some(row => !draft.answers[row.id]?.trim())) { error.textContent = "Lengkapi semua jawaban."; return; }
+        if (state.isGenerating || state.serverBusy) { error.textContent = "Tunggu proses saat ini selesai."; return; }
+        sending = true; next.disabled = true; back.disabled = true;
+        const answers = questions.map(row => ({question: row.question, answer: draft.answers[row.id].trim()}));
+        const confirmationText = "[Konfirmasi Desain]\n" + answers.map(row => `- ${row.question}: ${row.answer}`).join("\n");
+        try {
+          const accepted = await sendMessage({confirmationText, designAnswers: answers});
+          if (accepted) { draft.submitted = true; save(); render(); }
+          else { sending = false; next.disabled = false; back.disabled = i === 0; error.textContent = "Jawaban belum terkirim. Coba kembali."; }
+        } catch (_) { sending = false; next.disabled = false; back.disabled = i === 0; error.textContent = "Jawaban belum terkirim. Coba kembali."; }
+      }); actions.appendChild(next);
+    };
+    render();
+  }
+
   async function sendMessage({ retryFromMessageId = null, assemblyMode = null, assemblyFollowup = null, confirmationText = null, designAnswers = null } = {}) {
     if (state.isGenerating || state.serverBusy) return false;
     if (!state.activeProjectFolder || !state.projectSessionReady) {
@@ -1057,6 +1250,13 @@
       return false;
     }
     const retryId = String(retryFromMessageId || "").trim();
+    if (state.pendingImages.length && state.backendVersion &&
+        (Number(state.backendCapabilities?.technical_drawing_compiler || 0) < 3 || !state.backendCapabilities?.drawing_datum_audit)) {
+      appendMessageToDOM("assistant", `Perbaikan pembacaan gambar belum dimuat oleh engine aktif (${state.backendVersion}). `
+        + "Aktifkan kembali add-in S.I.G.E.R. CAD melalui Tools > Add-Ins di SOLIDWORKS, lalu muat ulang panel. "
+        + "Gambar tetap tersimpan di kolom pesan dan belum dikirim.");
+      return false;
+    }
     const text = retryId
       ? "Coba lagi dari progres terakhir. Lanjutkan tanpa mengulang tahap yang sudah berhasil."
       : (confirmationText ?? el.chatInput.value.trim());
@@ -1066,6 +1266,8 @@
       const newChat = await createNewChat();
       if (!newChat || state.isGenerating || state.serverBusy) return false;
     }
+
+    if (confirmationText === null) localStorage.setItem("siger-active-dimensions:" + state.activeChatId, "");
 
     // Hide empty state
     el.emptyState.style.display = "none";
@@ -1084,6 +1286,9 @@
     if (assemblyMode) formData.append("assembly_mode", assemblyMode);
     if (assemblyFollowup) formData.append("assembly_followup", assemblyFollowup);
     formData.append("tier", state.selectedTier);
+    if (state.selectedProvider !== "gemini") {
+      formData.append("thinking_level", state.selectedThinkingLevel);
+    }
     formData.append("provider", state.selectedProvider);
     if (retryId) {
       formData.append("retry_from_message_id", retryId);
@@ -1126,6 +1331,7 @@
     state.savedPartName = null;
     state.planTasks = [];
     state.liveModelName = null;
+    state.liveThinkingLevel = null;
     state.liveIteration = 0;
     state.maxIterations = 30;
     state.toolDurationSeconds = 0;
@@ -1205,6 +1411,10 @@
       state.abortController = null;
       updateSendStopButton();
       finalizeLiveStepper();
+      if (pendingDimensionPopup) {
+        const data = pendingDimensionPopup; pendingDimensionPopup = null;
+        attachDimensionAnswers(assistantContent, data);
+      }
       // Refresh sidebar files & chat list
       fetchAppState();
     }
@@ -1303,7 +1513,9 @@
         ? Math.round(state.totalDurationSeconds)
         : Math.round(state.toolDurationSeconds);
     const iter = state.liveIteration > 0 ? ` · ${state.liveIteration} iter` : "";
-    const model = state.liveModelName ? ` · ${state.liveModelName}` : "";
+    const model = state.liveModelName
+      ? (state.liveThinkingLevel ? ` · ${state.liveModelName} · ${state.liveThinkingLevel}` : ` · ${state.liveModelName}`)
+      : "";
     state.liveStepperTechnicalSummaryEl.textContent =
       `Detail teknis (${state.currentStepCount} aksi · ${duration} dtk${iter}${model})`;
   }
@@ -1351,6 +1563,17 @@
       }
     } else if (eventType === "model") {
       state.liveModelName = data.model || state.liveModelName;
+      if (data.thinking_level) {
+        const normThink = String(data.thinking_level).trim().toLowerCase();
+        if (normThink === "xhigh" || normThink === "ultra_high") {
+          state.liveThinkingLevel = "Maks.";
+        } else if (normThink === "minimal") {
+          state.liveThinkingLevel = "Low";
+        } else {
+          const tMeta = THINKING_META[normalizeThinkingLevel(normThink)];
+          state.liveThinkingLevel = tMeta ? tMeta.shortLabel : data.thinking_level;
+        }
+      }
       refreshTechnicalSummary();
 
     } else if (eventType === "fallback") {
@@ -1454,7 +1677,13 @@
       );
 
     } else if (eventType === "clarification") {
-      // Question/confirmation cards were removed from the autonomous workflow.
+      if (data.questions?.some((q) => String(q.id).startsWith("dimension_"))) {
+        state.turnStatus = "waiting_user_clarification";
+        updateLiveStepperStatus("Menunggu ukuran");
+        contentEl.innerHTML = formatMarkdown(data.intro || "Mohon isi ukuran yang belum jelas melalui chat.");
+        attachDimensionAnswers(contentEl, data);
+        pendingDimensionPopup = data;
+      }
     } else if (eventType === "assistant_message") {
       contentEl.innerHTML = formatMarkdown(data.text || "");
       scrollChatToBottom();
@@ -1615,7 +1844,7 @@
       button.closest(".retry-turn-actions")?.remove();
     } else if (button.isConnected) {
       button.disabled = false;
-      button.textContent = "Coba lagi";
+      button.textContent = "Lanjutkan perbaikan";
     }
   }
 
@@ -1638,6 +1867,21 @@
     }
     if (el.btnModelTrigger) {
       el.btnModelTrigger.disabled = isBusy;
+    }
+    if (el.thinkingSliderTrack) {
+      el.thinkingSliderTrack.classList.toggle("is-disabled", isBusy);
+      el.thinkingSliderTrack.setAttribute("aria-disabled", isBusy ? "true" : "false");
+      el.thinkingSliderTrack.tabIndex = isBusy ? -1 : 0;
+    }
+    if (Array.isArray(el.thinkingStops)) {
+      el.thinkingStops.forEach((btn) => {
+        btn.disabled = isBusy;
+      });
+    }
+    if (Array.isArray(el.thinkingLabelBtns)) {
+      el.thinkingLabelBtns.forEach((btn) => {
+        btn.disabled = isBusy;
+      });
     }
     if (isBusy) {
       el.btnSendStop.classList.add("is-generating");
@@ -1729,33 +1973,28 @@
 
   function updateTriggerButtonLabel() {
     if (!el.triggerTierLabel) return;
+    if (state.selectedProvider === "gemini") {
+      const meta = TIER_META[state.selectedTier] || TIER_META.medium;
+      el.triggerTierLabel.textContent = meta.shortLabel;
+      return;
+    }
+    const thinkingMeta = THINKING_META[state.selectedThinkingLevel] || THINKING_META.medium;
+    let baseLabel = "AI";
     if (state.selectedProvider === "deepseek") {
-      el.triggerTierLabel.textContent = "DeepSeek API";
-      return;
-    }
-    if (state.selectedProvider === "nararouter") {
-      el.triggerTierLabel.textContent = "NaraRouter";
-      return;
-    }
-    if (state.selectedProvider === "mecutin") {
-      el.triggerTierLabel.textContent = "Mecutin";
-      return;
-    }
-    if (state.selectedProvider === "sandbase") {
-      el.triggerTierLabel.textContent = "SandBase";
-      return;
-    }
-    if (state.selectedProvider === "openrouter") {
-      el.triggerTierLabel.textContent = "OpenRouter";
-      return;
-    }
-    if (state.selectedProvider === "ninerouter") {
+      baseLabel = "DeepSeek API";
+    } else if (state.selectedProvider === "nararouter") {
+      baseLabel = "NaraRouter";
+    } else if (state.selectedProvider === "mecutin") {
+      baseLabel = "Mecutin";
+    } else if (state.selectedProvider === "sandbase") {
+      baseLabel = "SandBase";
+    } else if (state.selectedProvider === "openrouter") {
+      baseLabel = "OpenRouter";
+    } else if (state.selectedProvider === "ninerouter") {
       const activeModel = getActiveNinerouterModel();
-      el.triggerTierLabel.textContent = formatNinerouterShortLabel(activeModel);
-      return;
+      baseLabel = formatNinerouterShortLabel(activeModel);
     }
-    const meta = TIER_META[state.selectedTier] || TIER_META.medium;
-    el.triggerTierLabel.textContent = meta.shortLabel;
+    el.triggerTierLabel.textContent = `${baseLabel} · ${thinkingMeta.shortLabel}`;
   }
 
   function renderDeepSeekSettings() {
@@ -1978,13 +2217,33 @@
       label: "Auto",
     },
     {
-      match: (id) => String(id || "").toLowerCase() === "tokenrouter/deepseek/deepseek-v4.1-flash-1017-free",
-      label: "TokenRouter (DeepSeek V4.1 Flash Free)",
+      match: (id) => {
+        const lower = String(id || "").toLowerCase();
+        return lower === "ag/gemini-4-hydrogen" || lower.startsWith("ag/gemini-4-hydrogen-");
+      },
+      resolveValue: () => "ag/gemini-4-hydrogen",
+      label: "Antigravity (Hydrogen)",
     },
     {
-      match: (id) => id.toLowerCase() === "gemini/gemini-3.8-flash",
+      match: (id) => String(id || "").toLowerCase() === "gemini/gemini-4-hydrogen",
+      label: "Gemini (Hydrogen)",
+    },
+    {
+      match: (id) => String(id || "").toLowerCase() === "gemini/gemini-3.8-flash",
       fallbackPrefix: "gemini/",
       label: "Gemini (3.8 Flash)",
+    },
+    {
+      match: (id) => {
+        const lower = String(id || "").toLowerCase();
+        return lower === "cx/gpt-6-luna" || lower.startsWith("cx/gpt-6-luna(");
+      },
+      resolveValue: () => "cx/gpt-6-luna",
+      label: "GPT (6-Luna)",
+    },
+    {
+      match: (id) => String(id || "").toLowerCase() === "tokenrouter/deepseek/deepseek-v4.1-flash-1017-free",
+      label: "TokenRouter (DeepSeek V4.1 Flash Free)",
     },
     {
       match: (id) => id.toLowerCase() === "tokenharbor/deepseek-v4.1-flash:free",
@@ -2067,6 +2326,10 @@
     const models = Array.isArray(availableModels) ? availableModels : [];
     const modelPool = Array.from(new Set([
       "SIGER_CAD",
+      "ag/gemini-4-hydrogen",
+      "gemini/gemini-4-hydrogen",
+      "gemini/gemini-3.8-flash",
+      "cx/gpt-6-luna",
       ...models,
     ]));
     const entries = [];
@@ -2123,6 +2386,10 @@
     const lower = raw.toLowerCase();
     if (lower.startsWith("tokenrouter/")) return "TokenRouter";
     if (lower === "siger_cad") return "Auto";
+    if (lower === "ag/gemini-4-hydrogen" || lower.startsWith("ag/gemini-4-hydrogen-")) return "AG Hydrogen";
+    if (lower === "gemini/gemini-4-hydrogen") return "Gemini Hydrogen";
+    if (lower === "gemini/gemini-3.8-flash") return "Gemini 3.8 Flash";
+    if (lower === "cx/gpt-6-luna" || lower.startsWith("cx/gpt-6-luna(")) return "GPT 6-Luna";
     if (lower.startsWith("combo/")) return raw.slice(6);
     if (lower.startsWith("gemini/")) return "Gemini";
     if (lower.startsWith("tokenharbor/")) return "Token Harbor";
@@ -2306,6 +2573,9 @@
     if (el.ninerouterSettingsSection) {
       el.ninerouterSettingsSection.hidden = !isNineRouter;
     }
+    if (el.thinkingSliderSection) {
+      el.thinkingSliderSection.hidden = isGemini;
+    }
     updateTriggerButtonLabel();
   }
 
@@ -2345,6 +2615,54 @@
     el.tierLabelBtns.forEach((btnEl, btnIdx) => {
       btnEl.classList.toggle("active", btnIdx === idx);
     });
+  }
+
+  function setSelectedThinkingLevel(level, { persist = true, continuousPct = null } = {}) {
+    const normalized = normalizeThinkingLevel(level);
+    const idx = Math.max(0, THINKING_LEVELS.indexOf(normalized));
+    const pct = continuousPct !== null ? continuousPct : (idx / (THINKING_LEVELS.length - 1)) * 100;
+    const meta = THINKING_META[normalized] || THINKING_META.medium;
+
+    state.selectedThinkingLevel = normalized;
+    if (persist) {
+      localStorage.setItem("siger_thinking_level", normalized);
+    }
+
+    updateTriggerButtonLabel();
+    if (el.thinkingSliderHint) {
+      el.thinkingSliderHint.textContent = meta.thinkingHint;
+    }
+    if (el.thinkingTrackFill) {
+      el.thinkingTrackFill.style.width = `${pct}%`;
+    }
+    if (el.thinkingSliderThumb) {
+      el.thinkingSliderThumb.style.left = `${pct}%`;
+    }
+    if (el.thinkingSliderTrack) {
+      el.thinkingSliderTrack.setAttribute("aria-valuenow", String(idx));
+      el.thinkingSliderTrack.setAttribute("aria-valuetext", meta.label);
+    }
+    if (Array.isArray(el.thinkingStops)) {
+      el.thinkingStops.forEach((stopEl, stopIdx) => {
+        stopEl.classList.toggle("active", stopIdx === idx);
+        stopEl.classList.toggle("passed", stopIdx <= idx);
+      });
+    }
+    if (Array.isArray(el.thinkingLabelBtns)) {
+      el.thinkingLabelBtns.forEach((btnEl, btnIdx) => {
+        btnEl.classList.toggle("active", btnIdx === idx);
+      });
+    }
+  }
+
+  function pointerToThinkingSliderPosition(clientX) {
+    if (!el.thinkingTrackRail) return { ratio: 0.5, nearestIdx: 1 };
+    const rect = el.thinkingTrackRail.getBoundingClientRect();
+    if (!rect.width) return { ratio: 0.5, nearestIdx: 1 };
+    const rawRatio = (clientX - rect.left) / rect.width;
+    const ratio = Math.max(0, Math.min(1, rawRatio));
+    const nearestIdx = Math.round(ratio * (THINKING_LEVELS.length - 1));
+    return { ratio, nearestIdx };
   }
 
   function pointerToSliderPosition(clientX) {
@@ -2616,6 +2934,92 @@
     }
     if (el.btnModelTrigger) {
       el.btnModelTrigger.addEventListener("click", toggleModelPopover);
+    }
+    if (el.thinkingSliderTrack) {
+      const handleThinkingPointerMove = (e) => {
+        if (!state.thinkingSliderDragging) return;
+        if (state.isGenerating || state.serverBusy) return;
+        const { ratio, nearestIdx } = pointerToThinkingSliderPosition(e.clientX);
+        setSelectedThinkingLevel(THINKING_LEVELS[nearestIdx], {
+          persist: false,
+          continuousPct: ratio * 100,
+        });
+      };
+
+      const finishThinkingDrag = (e) => {
+        if (!state.thinkingSliderDragging) return;
+        state.thinkingSliderDragging = false;
+        state.suppressNextOutsideClick = true;
+        setTimeout(() => { state.suppressNextOutsideClick = false; }, 60);
+        el.thinkingSliderTrack.classList.remove("dragging");
+        if (typeof e.clientX === "number" && e.clientX > 0) {
+          const { nearestIdx } = pointerToThinkingSliderPosition(e.clientX);
+          setSelectedThinkingLevel(THINKING_LEVELS[nearestIdx], { persist: true });
+        } else {
+          setSelectedThinkingLevel(state.selectedThinkingLevel, { persist: true });
+        }
+      };
+
+      el.thinkingSliderTrack.addEventListener("pointerdown", (e) => {
+        if (state.isGenerating || state.serverBusy) return;
+        if (e.button !== 0 && e.pointerType === "mouse") return;
+        const stopBtn = e.target.closest(".thinking-stop");
+        if (stopBtn && stopBtn.dataset.thinking) {
+          state.thinkingSliderDragging = true;
+          el.thinkingSliderTrack.classList.add("dragging");
+          try { el.thinkingSliderTrack.setPointerCapture(e.pointerId); } catch (_) {}
+          setSelectedThinkingLevel(stopBtn.dataset.thinking, { persist: true });
+          return;
+        }
+        state.thinkingSliderDragging = true;
+        el.thinkingSliderTrack.classList.add("dragging");
+        try { el.thinkingSliderTrack.setPointerCapture(e.pointerId); } catch (_) {}
+        const { ratio, nearestIdx } = pointerToThinkingSliderPosition(e.clientX);
+        setSelectedThinkingLevel(THINKING_LEVELS[nearestIdx], {
+          persist: false,
+          continuousPct: ratio * 100,
+        });
+      });
+
+      el.thinkingSliderTrack.addEventListener("pointermove", handleThinkingPointerMove);
+      el.thinkingSliderTrack.addEventListener("pointerup", finishThinkingDrag);
+      el.thinkingSliderTrack.addEventListener("pointercancel", finishThinkingDrag);
+
+      el.thinkingSliderTrack.addEventListener("keydown", (e) => {
+        if (state.isGenerating || state.serverBusy) return;
+        const curIdx = Math.max(0, THINKING_LEVELS.indexOf(state.selectedThinkingLevel));
+        let nextIdx = null;
+        if (e.key === "ArrowLeft" || e.key === "ArrowDown") nextIdx = Math.max(0, curIdx - 1);
+        else if (e.key === "ArrowRight" || e.key === "ArrowUp") nextIdx = Math.min(THINKING_LEVELS.length - 1, curIdx + 1);
+        else if (e.key === "Home") nextIdx = 0;
+        else if (e.key === "End") nextIdx = THINKING_LEVELS.length - 1;
+        if (nextIdx !== null) {
+          e.preventDefault();
+          setSelectedThinkingLevel(THINKING_LEVELS[nextIdx], { persist: true });
+        }
+      });
+    }
+    if (Array.isArray(el.thinkingStops)) {
+      el.thinkingStops.forEach((btn) => {
+        btn.addEventListener("click", (e) => {
+          e.stopPropagation();
+          if (state.isGenerating || state.serverBusy) return;
+          if (btn.dataset.thinking) {
+            setSelectedThinkingLevel(btn.dataset.thinking, { persist: true });
+          }
+        });
+      });
+    }
+    if (Array.isArray(el.thinkingLabelBtns)) {
+      el.thinkingLabelBtns.forEach((btn) => {
+        btn.addEventListener("click", (e) => {
+          e.stopPropagation();
+          if (state.isGenerating || state.serverBusy) return;
+          if (btn.dataset.thinking) {
+            setSelectedThinkingLevel(btn.dataset.thinking, { persist: true });
+          }
+        });
+      });
     }
 
     document.addEventListener("click", (e) => {

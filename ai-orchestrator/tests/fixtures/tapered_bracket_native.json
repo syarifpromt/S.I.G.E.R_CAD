@@ -1,0 +1,549 @@
+{
+  "model_info": {
+    "type": "part",
+    "path": "D:\\Syarif\\My Data\\web and apps\\S.I.G.E.R. CAD\\benchmarks\\01_Drawing_13_Bracket\\improvement\\validation_02\\Modeling_Practice_Drawings_13_tapered_lug_bracke.SLDPRT",
+    "units": "MMGS",
+    "configuration": "Default",
+    "features": 19,
+    "bodies": [
+      {
+        "id": "B6",
+        "name": "mount_counterbores",
+        "type": "solid",
+        "volumeMm3": 65052.372,
+        "faces": 25
+      }
+    ],
+    "volumeMm3": 65052.372,
+    "areaMm2": 17658.1348,
+    "massKg": 0.065052372,
+    "centerOfMassMm": [
+      0,
+      21.422653,
+      7.62806
+    ],
+    "box": {
+      "min": [
+        -41,
+        0,
+        -19
+      ],
+      "max": [
+        41,
+        77,
+        21
+      ],
+      "size": [
+        82,
+        77,
+        40
+      ]
+    }
+  },
+  "faces": {
+    "doc": "Modeling_Practice_Drawings_13_tapered_lug_bracke",
+    "faces": [
+      {
+        "id": "F28",
+        "surface": "plane",
+        "areaMm2": 240,
+        "pickMm": [
+          -41,
+          6.666667,
+          -0.333333
+        ],
+        "normal": [
+          -1,
+          0,
+          0
+        ],
+        "feature": "base",
+        "body": "mount_counterbores"
+      },
+      {
+        "id": "F29",
+        "surface": "plane",
+        "areaMm2": 235.6194,
+        "pickMm": [
+          -35.092417,
+          8,
+          -6.583805
+        ],
+        "normal": [
+          0,
+          1,
+          0
+        ],
+        "feature": "mount_counterbores",
+        "body": "mount_counterbores"
+      },
+      {
+        "id": "F30",
+        "surface": "plane",
+        "areaMm2": 601.9965,
+        "pickMm": [
+          -33.1638,
+          28.473234,
+          15.666666
+        ],
+        "normal": [
+          -0.920598431,
+          0.3905106,
+          0
+        ],
+        "feature": "tapered_wall",
+        "body": "mount_counterbores"
+      },
+      {
+        "id": "F31",
+        "surface": "cylinder",
+        "areaMm2": 125.6637,
+        "pickMm": [
+          -32.343178,
+          8.666667,
+          -13.452836
+        ],
+        "axisOriginMm": [
+          -27,
+          8,
+          -5
+        ],
+        "axis": [
+          0,
+          1,
+          0
+        ],
+        "radiusMm": 10,
+        "feature": "mount_counterbores",
+        "body": "mount_counterbores"
+      },
+      {
+        "id": "F32",
+        "surface": "cylinder",
+        "areaMm2": 219.9115,
+        "pickMm": [
+          -31.501396,
+          6.666667,
+          -18.256599
+        ],
+        "axisOriginMm": [
+          -27,
+          10,
+          -5
+        ],
+        "axis": [
+          0,
+          -1,
+          0
+        ],
+        "radiusMm": 14,
+        "feature": "base",
+        "body": "mount_counterbores"
+      },
+      {
+        "id": "F33",
+        "surface": "cylinder",
+        "areaMm2": 251.3274,
+        "pickMm": [
+          -25.290946,
+          2.666667,
+          -0.301156
+        ],
+        "axisOriginMm": [
+          -27,
+          10,
+          -5
+        ],
+        "axis": [
+          0,
+          1,
+          0
+        ],
+        "radiusMm": 5,
+        "feature": "mount_bores1",
+        "body": "mount_counterbores"
+      },
+      {
+        "id": "F34",
+        "surface": "plane",
+        "areaMm2": 540,
+        "pickMm": [
+          -19.666667,
+          6.666667,
+          -19
+        ],
+        "normal": [
+          0,
+          0,
+          -1
+        ],
+        "feature": "base",
+        "body": "mount_counterbores"
+      },
+      {
+        "id": "F35",
+        "surface": "cylinder",
+        "areaMm2": 238.761,
+        "pickMm": [
+          -17.312966,
+          65.826954,
+          20.333333
+        ],
+        "axisOriginMm": [
+          0,
+          58,
+          21
+        ],
+        "axis": [
+          0,
+          0,
+          -1
+        ],
+        "radiusMm": 19,
+        "feature": "head_shoulder",
+        "body": "mount_counterbores"
+      },
+      {
+        "id": "F36",
+        "surface": "cylinder",
+        "areaMm2": 829.3805,
+        "pickMm": [
+          -10.969357,
+          58.820493,
+          17
+        ],
+        "axisOriginMm": [
+          0,
+          58,
+          19
+        ],
+        "axis": [
+          0,
+          0,
+          -1
+        ],
+        "radiusMm": 11,
+        "feature": "tapered_wall",
+        "body": "mount_counterbores"
+      },
+      {
+        "id": "F37",
+        "surface": "plane",
+        "areaMm2": 651.7788,
+        "pickMm": [
+          -9.024303,
+          10,
+          -5.401789
+        ],
+        "normal": [
+          0,
+          1,
+          0
+        ],
+        "feature": "base",
+        "body": "mount_counterbores"
+      },
+      {
+        "id": "F38",
+        "surface": "plane",
+        "areaMm2": 753.9822,
+        "pickMm": [
+          -8.828562,
+          44.360006,
+          21
+        ],
+        "normal": [
+          0,
+          0,
+          1
+        ],
+        "feature": "head_shoulder",
+        "body": "mount_counterbores"
+      },
+      {
+        "id": "F39",
+        "surface": "plane",
+        "areaMm2": 420,
+        "pickMm": [
+          -5,
+          20,
+          -0.333333
+        ],
+        "normal": [
+          -1,
+          0,
+          0
+        ],
+        "feature": "central_rib",
+        "body": "mount_counterbores"
+      },
+      {
+        "id": "F40",
+        "surface": "plane",
+        "areaMm2": 3219.9099,
+        "pickMm": [
+          0,
+          13,
+          19
+        ],
+        "normal": [
+          0,
+          0,
+          1
+        ],
+        "feature": "base",
+        "body": "mount_counterbores"
+      },
+      {
+        "id": "F41",
+        "surface": "plane",
+        "areaMm2": 410.3657,
+        "pickMm": [
+          1.666667,
+          30,
+          -0.333334
+        ],
+        "normal": [
+          0,
+          0.68231825,
+          -0.731055268
+        ],
+        "feature": "central_rib",
+        "body": "mount_counterbores"
+      },
+      {
+        "id": "F42",
+        "surface": "plane",
+        "areaMm2": 420,
+        "pickMm": [
+          5,
+          20,
+          -0.333333
+        ],
+        "normal": [
+          1,
+          0,
+          0
+        ],
+        "feature": "central_rib",
+        "body": "mount_counterbores"
+      },
+      {
+        "id": "F43",
+        "surface": "plane",
+        "areaMm2": 651.7788,
+        "pickMm": [
+          9.024303,
+          10,
+          -4.598211
+        ],
+        "normal": [
+          0,
+          1,
+          0
+        ],
+        "feature": "base",
+        "body": "mount_counterbores"
+      },
+      {
+        "id": "F44",
+        "surface": "plane",
+        "areaMm2": 2874.7964,
+        "pickMm": [
+          14.44321,
+          0,
+          4.874741
+        ],
+        "normal": [
+          0,
+          -1,
+          0
+        ],
+        "feature": "base",
+        "body": "mount_counterbores"
+      },
+      {
+        "id": "F45",
+        "surface": "cylinder",
+        "areaMm2": 444.4523,
+        "pickMm": [
+          14.92455,
+          69.758335,
+          12.333333
+        ],
+        "axisOriginMm": [
+          0,
+          57.999956,
+          19
+        ],
+        "axis": [
+          0,
+          0,
+          -1
+        ],
+        "radiusMm": 19.000044,
+        "feature": "tapered_wall",
+        "body": "mount_counterbores"
+      },
+      {
+        "id": "F46",
+        "surface": "plane",
+        "areaMm2": 2853.8921,
+        "pickMm": [
+          21.1638,
+          28.473234,
+          9
+        ],
+        "normal": [
+          0,
+          0,
+          -1
+        ],
+        "feature": "tapered_wall",
+        "body": "mount_counterbores"
+      },
+      {
+        "id": "F47",
+        "surface": "cylinder",
+        "areaMm2": 251.3274,
+        "pickMm": [
+          24.885899,
+          2.666667,
+          -0.468932
+        ],
+        "axisOriginMm": [
+          27,
+          10,
+          -5
+        ],
+        "axis": [
+          0,
+          1,
+          0
+        ],
+        "radiusMm": 5,
+        "feature": "mount_bores2",
+        "body": "mount_counterbores"
+      },
+      {
+        "id": "F48",
+        "surface": "plane",
+        "areaMm2": 601.9965,
+        "pickMm": [
+          25.327599,
+          46.946469,
+          15.666666
+        ],
+        "normal": [
+          0.920598431,
+          0.3905106,
+          0
+        ],
+        "feature": "tapered_wall",
+        "body": "mount_counterbores"
+      },
+      {
+        "id": "F49",
+        "surface": "cylinder",
+        "areaMm2": 219.9115,
+        "pickMm": [
+          30.622199,
+          6.666667,
+          -18.523301
+        ],
+        "axisOriginMm": [
+          27,
+          10,
+          -5
+        ],
+        "axis": [
+          0,
+          -1,
+          0
+        ],
+        "radiusMm": 14,
+        "feature": "base",
+        "body": "mount_counterbores"
+      },
+      {
+        "id": "F50",
+        "surface": "cylinder",
+        "areaMm2": 125.6637,
+        "pickMm": [
+          33.008823,
+          8.666667,
+          -12.993375
+        ],
+        "axisOriginMm": [
+          27,
+          8,
+          -5
+        ],
+        "axis": [
+          0,
+          1,
+          0
+        ],
+        "radiusMm": 10,
+        "feature": "mount_counterbores",
+        "body": "mount_counterbores"
+      },
+      {
+        "id": "F51",
+        "surface": "plane",
+        "areaMm2": 235.6194,
+        "pickMm": [
+          35.092417,
+          8,
+          -3.416195
+        ],
+        "normal": [
+          0,
+          1,
+          0
+        ],
+        "feature": "mount_counterbores",
+        "body": "mount_counterbores"
+      },
+      {
+        "id": "F52",
+        "surface": "plane",
+        "areaMm2": 240,
+        "pickMm": [
+          41,
+          6.666667,
+          7.666666
+        ],
+        "normal": [
+          1,
+          0,
+          0
+        ],
+        "feature": "base",
+        "body": "mount_counterbores"
+      }
+    ],
+    "total": 25
+  },
+  "parameters": {
+    "base_width_mm": 82,
+    "base_depth_mm": 38,
+    "base_thickness_mm": 10,
+    "mount_spacing_mm": 54,
+    "mount_front_offset_mm": 14,
+    "mount_diameter_mm": 10,
+    "counterbore_diameter_mm": 20,
+    "counterbore_depth_mm": 2,
+    "eye_center_height_mm": 58,
+    "head_radius_mm": 19,
+    "eye_diameter_mm": 22,
+    "head_thickness_mm": 12,
+    "stem_thickness_mm": 10,
+    "rib_thickness_mm": 10,
+    "rib_height_mm": 30,
+    "front_corner_radius_mm": 14,
+    "stem_rear_flush_with_base": true,
+    "head_front_flush_with_stem": true,
+    "front_corners_concentric": true
+  }
+}

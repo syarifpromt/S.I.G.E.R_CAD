@@ -79,3 +79,53 @@ class SpatialPlanTests(unittest.TestCase):
         result=validate_spatial_plan(source)
         self.assertEqual([v['plane'] for v in result['view_mapping']],['xz','xy','yz'])
         self.assertEqual([f['axis'] for f in result['blueprint']['feature_sequence']],['y','y','x'])
+
+    def test_sectional_front_view_never_corrupts_vertical_boss_or_bore_axis_to_x(self):
+        source = {
+            'components': [{'name': 'Bracket', 'quantity': 1}],
+            'assembly_mode': 'unified',
+            'view_mapping': [
+                {'view': 'R1 Isometric', 'plane': 'isometric', 'evidence': 'Isometric',
+                 'round_axes': ['y', 'x'], 'round_features': ['Top_Boss_Extrude', 'Lower_Lug_Bosses'], 'side_features': []},
+                {'view': 'R2 Main profile view', 'plane': 'xy', 'evidence': 'Profile',
+                 'round_axes': [], 'round_features': [], 'side_features': ['Main_Profile_Extrude']},
+                {'view': 'R4 Sectional front view', 'plane': 'xy', 'evidence': 'Section front',
+                 'round_axes': ['y', 'x'], 'round_features': ['Lower_Lug_Bores', 'Lower_Lug_Bosses'],
+                 'side_features': ['Top_Boss_Extrude']},
+                {'view': 'R6 Right-side view', 'plane': 'yz', 'evidence': 'Right side lug circle',
+                 'round_axes': ['x'], 'round_features': ['Lower_Lug_Bosses', 'Lower_Lug_Bores'],
+                 'side_features': ['Top_Boss_Extrude']},
+            ],
+            'shape_checks': ['Boss tegak sumbu Y dan dua lug bawah sumbu X.'],
+            'blueprint': {
+                'part_name': 'Bracket',
+                'axis_ranges_mm': {'x': [-75, 75], 'y': [-56, 45], 'z': [-28, 33]},
+                'paired_layouts': [{'axis': 'x', 'outside_mm': 96, 'clear_gap_mm': 64, 'feature_names': ['Lower_Lug_Bosses', 'Lower_Lug_Bores']}],
+                'overall_dimensions_mm': {'length': 150, 'width': 61, 'height': 101},
+                'component_dimensions_mm': [],
+                'feature_sequence': [
+                    {'step': 1, 'feature': 'Profil utama', 'component': 'Bracket', 'cad_name': 'Main_Profile_Extrude',
+                     'axis': 'z', 'profile_view': 'R2 Main profile view', 'operation_type': 'extrude', 'key_dimensions': {'depthMm': 10}},
+                    {'step': 2, 'feature': 'Boss atas Ø50', 'component': 'Bracket', 'cad_name': 'Top_Boss_Extrude',
+                     'axis': 'y', 'profile_view': 'R4 Sectional front view', 'operation_type': 'extrude', 'key_dimensions': {'diameterMm': 50, 'depthMm': 35}},
+                    {'step': 3, 'feature': 'Bore atas Ø32', 'component': 'Bracket', 'cad_name': 'Top_Bore',
+                     'axis': 'y', 'profile_view': 'R4 Sectional front view', 'operation_type': 'hole', 'key_dimensions': {'diameterMm': 32, 'depthMm': 45}},
+                    {'step': 4, 'feature': 'Lug bawah Ø38', 'component': 'Bracket', 'cad_name': 'Lower_Lug_Bosses',
+                     'axis': 'x', 'profile_view': 'R4 Sectional front view', 'operation_type': 'extrude', 'key_dimensions': {'diameterMm': 38, 'thickness': 16}},
+                    {'step': 5, 'feature': 'Bore lug Ø20', 'component': 'Bracket', 'cad_name': 'Lower_Lug_Bores',
+                     'axis': 'x', 'profile_view': 'R4 Sectional front view', 'operation_type': 'hole', 'key_dimensions': {'diameterMm': 20, 'depthMm': 16}},
+                ],
+            },
+        }
+        result = validate_spatial_plan(source)
+        by_name = {f['cad_name']: f for f in result['blueprint']['feature_sequence']}
+        r4 = next(v for v in result['view_mapping'] if v['view'].startswith('R4'))
+        self.assertEqual(r4['plane'], 'xy')
+        self.assertEqual(by_name['Top_Boss_Extrude']['axis'], 'y')
+        self.assertEqual(by_name['Top_Bore']['axis'], 'y')
+        self.assertEqual(by_name['Lower_Lug_Bosses']['axis'], 'x')
+        self.assertEqual(by_name['Lower_Lug_Bores']['axis'], 'x')
+
+
+if __name__ == '__main__':
+    unittest.main()

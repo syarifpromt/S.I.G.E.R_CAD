@@ -1,0 +1,156 @@
+{
+  "title": "D93_reference",
+  "summary": "Referensi dari callout Drawing 93, radius sudut depan 12 diturunkan dari tangensi dan jarak pusat-ke-tepi.",
+  "mode": "unified",
+  "overall_envelope_mm": {
+    "x": 72,
+    "y": 75,
+    "z": 35
+  },
+  "components": [
+    {
+      "doc_name": "D93_Reference_Verified",
+      "features": [
+        {
+          "id": "base",
+          "op": "plate_or_flange_base",
+          "label": "base",
+          "merge": true,
+          "params": {
+            "width_mm": 72,
+            "depth_2d_mm": 35,
+            "thickness_mm": 10,
+            "front_corner_radius_mm": 12
+          }
+        },
+        {
+          "id": "mount_holes",
+          "op": "hole_pattern",
+          "label": "mount_holes",
+          "merge": true,
+          "params": {
+            "layout": "points",
+            "normal_axis": "y",
+            "face_elevation_mm": 10,
+            "points_3d": [
+              [
+                -24,
+                10,
+                -5.5
+              ],
+              [
+                24,
+                10,
+                -5.5
+              ]
+            ],
+            "diameter_mm": 12,
+            "end": "through_all"
+          }
+        },
+        {
+          "id": "rear_step",
+          "op": "cut_extrude",
+          "label": "rear_step",
+          "merge": true,
+          "params": {
+            "on": "top",
+            "offset_plane_mm": 10,
+            "depth_mm": 4,
+            "direction": "reverse",
+            "entities": [
+              {
+                "kind": "rectangle",
+                "corners": [
+                  [
+                    -36,
+                    -17.5
+                  ],
+                  [
+                    36,
+                    -12.5
+                  ]
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "id": "stem",
+          "op": "upright_tab_or_web",
+          "label": "stem",
+          "merge": true,
+          "params": {
+            "plane": "front",
+            "offset_plane_mm": 8.5,
+            "mid_plane": true,
+            "width_mm": 30,
+            "base_v_mm": 10,
+            "top_v_mm": 75,
+            "thickness_mm": 8,
+            "top_corner_radius_mm": 15,
+            "root_profile_radius_mm": 15,
+            "hole_diameter_mm": 12,
+            "hole_center_v_mm": 60
+          }
+        },
+        {
+          "id": "head_shoulder",
+          "op": "extrude",
+          "label": "head_shoulder",
+          "merge": true,
+          "params": {
+            "on": "front",
+            "offset_plane_mm": 4.5,
+            "depth_mm": 13,
+            "direction": "+z",
+            "entities": [
+              {
+                "kind": "circle",
+                "center": [
+                  0,
+                  60
+                ],
+                "diameterMm": 30
+              },
+              {
+                "kind": "circle",
+                "center": [
+                  0,
+                  60
+                ],
+                "diameterMm": 12
+              }
+            ]
+          }
+        },
+        {
+          "id": "rib",
+          "op": "triangular_gusset",
+          "label": "rib",
+          "merge": true,
+          "params": {
+            "plane": "right",
+            "toe_u_mm": 17.5,
+            "wall_u_mm": -4.5,
+            "base_v_mm": 10,
+            "angle_deg": 60,
+            "thickness_mm": 10,
+            "offset_plane_mm": 0,
+            "mid_plane": true
+          }
+        }
+      ],
+      "appearances": [
+        {
+          "target": "@part",
+          "color_rgb": [
+            35,
+            112,
+            145
+          ]
+        }
+      ]
+    }
+  ]
+}

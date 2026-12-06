@@ -4,7 +4,7 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
   <title>S.I.G.E.R. CAD · Asisten CAD Parametrik</title>
-  <link rel="stylesheet" href="/styles.css" />
+  <link rel="stylesheet" href="/styles.css?v=5.8.0" />
 </head>
 <body class="theme-dark">
   <div id="app" class="app-container mode-compact">
@@ -114,7 +114,7 @@
 
       <div class="sidebar-footer">
         <div class="sidebar-app-meta">
-          <span class="sidebar-version">S.I.G.E.R. CAD · v4.0.22</span>
+          <span class="sidebar-version">S.I.G.E.R. CAD · v5.4.0</span>
           <span class="sidebar-copyright">© 2026 Syarif Hidayatullah</span>
         </div>
       </div>
@@ -400,6 +400,47 @@
               </div>
             </div>
           </div>
+
+          <div id="thinking-slider-section" class="popover-slider-section thinking-popover-section">
+            <div class="popover-model-meta">
+              <span class="model-field-label">Level Thinking</span>
+              <span id="thinking-slider-hint" class="popover-thinking-hint">Penalaran seimbang</span>
+            </div>
+
+            <div class="tier-slider-wrap">
+              <div
+                id="thinking-slider-track"
+                class="tier-slider-track"
+                role="slider"
+                tabindex="0"
+                aria-label="Pilih Level Thinking AI"
+                aria-valuemin="0"
+                aria-valuemax="2"
+                aria-valuenow="1"
+                aria-valuetext="Medium"
+              >
+                <div id="thinking-track-rail" class="tier-track-rail">
+                  <div class="tier-track-bg"></div>
+                  <div id="thinking-track-fill" class="tier-track-fill" style="width: 50%;"></div>
+                  <button type="button" class="tier-stop thinking-stop passed" data-thinking-index="0" data-thinking="low" style="left: 0%;" aria-label="Thinking Low" title="Low — Penalaran cepat & ringan">
+                    <span class="tier-stop-dot"></span>
+                  </button>
+                  <button type="button" class="tier-stop thinking-stop active passed" data-thinking-index="1" data-thinking="medium" style="left: 50%;" aria-label="Thinking Medium" title="Medium — Penalaran seimbang">
+                    <span class="tier-stop-dot"></span>
+                  </button>
+                  <button type="button" class="tier-stop thinking-stop" data-thinking-index="2" data-thinking="high" style="left: 100%;" aria-label="Thinking High" title="High — Penalaran mendalam & teliti">
+                    <span class="tier-stop-dot"></span>
+                  </button>
+                  <div id="thinking-slider-thumb" class="tier-slider-thumb" style="left: 50%;"></div>
+                </div>
+              </div>
+              <div class="tier-slider-labels">
+                <button type="button" class="tier-label-btn thinking-label-btn" data-thinking-index="0" data-thinking="low" style="left: 0%;">Low</button>
+                <button type="button" class="tier-label-btn thinking-label-btn active" data-thinking-index="1" data-thinking="medium" style="left: 50%;">Medium</button>
+                <button type="button" class="tier-label-btn thinking-label-btn" data-thinking-index="2" data-thinking="high" style="left: 100%;">High</button>
+              </div>
+            </div>
+          </div>
         </div>
 
         <!-- Thumbnail preview strip for uploaded images -->
@@ -481,6 +522,6 @@
 
   </div>
 
-  <script src="/app.js"></script>
+  <script src="/app.js?v=5.8.0"></script>
 </body>
 </html>

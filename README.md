@@ -5,7 +5,7 @@
     <strong>Asisten Desain SOLIDWORKS Berbasis AI &amp; Platform Orkestrasi MCP</strong>
   </p>
   <p>
-    <strong>Versi 4.0.22</strong>
+    <strong>Orkestrator 5.8.0</strong>
   </p>
   <p>
     Dibuat oleh <strong>Syarif Hidayatullah</strong> — Institut Teknologi Sumatera (ITERA)
@@ -17,6 +17,38 @@
 
 ---
 
+
+Pembaruan 5.8.0: [benchmark 1—Drawing 13](benchmarks/01_Drawing_13_Bracket/RESULTS.md)
+lulus dua uji segar melalui endpoint chat aplikasi, memakai GPT-6 Luna di 9Router.
+Pembacaan dimensi dipisahkan dari konstruksi parametrik dinding tangen, datum diperiksa
+dari garis potongan asli, dan fitur hasilnya diukur secara native. Waktu pemodelan
+rata-rata 93,2 detik dibanding log lama 239,5 detik; satu panggilan AI dibanding lima.
+Benchmark 2–5 menunggu persetujuan pengguna. Kelulusan ini bukan jaminan semua gambar.
+
+Pembaruan orkestrator V5 (5.7.2): retry menyimpan checkpoint fitur dan memeriksa kecocokan
+kondisi dokumen sebelum melanjutkan. Pemulihan lokal dibatasi dua percobaan dan hanya
+membersihkan fitur parsial yang dibuat setelah checkpoint. Jika checkpoint tidak cocok,
+retry memakai dokumen pemulihan terpisah. Sesi lama tanpa checkpoint tetap dapat dibuka.
+Pembacaan gambar menyimpan bukti dimensi dan parameter sumber yang dikunci; ukuran ambigu
+ditanyakan melalui chat. Verifikasi gambar memeriksa urutan sumbu X/Y/Z, kelengkapan fitur,
+telemetri solid, serta mengaudit ulang hasil penyempurnaan visual. Ukuran fitur lokal yang
+belum didukung pengukuran native tetap membutuhkan pemeriksaan terhadap gambar sumber.
+Untuk gambar bracket berpengaku dengan datum potongan yang cocok, AI membaca dimensi sumber
+kemudian Python membangun profil, lubang, step, bahu, dan rusuk secara deterministik. Pemeriksaan
+akhir memakai B-Rep native untuk diameter/pusat bore, radius, posisi step, tebal, sudut, dan
+volume analitik. Bentuk lain tetap menggunakan pipeline umum dan audit visual. Retry setelah
+pembacaan gagal tetap memakai engine V5, termasuk ketika AST belum terbentuk.
+Tinggi pusat kuping diperiksa terpisah dari ledger awal dengan menelusuri kedua ujung garis
+ekstensi dan posisi proyeksi terhadap tebal alas. Checkpoint bracket lama tanpa pemeriksaan
+datum dibaca ulang ke dokumen baru. Pemeriksaan ini khusus keluarga bracket yang didukung;
+bukan jaminan pembacaan semua jenis gambar.
+Versi 5.7.2 juga memakai circular pocket pada datum untuk pembesaran lubang dangkal
+koplanar, sehingga counterbore setelah lubang tembus tidak mencari muka di pusat
+yang sudah kosong. Lihat [hasil reproduksi Drawing 13](docs/PERBAIKAN-COUNTERBORE-5.7.2.md).
+Backend harus dijalankan ulang untuk memuat server 5.8.0 secara utuh; revisi pipeline
+yang dimuat lewat hot reload tercatat pada event engine. Versi dan kemampuan API
+terlihat dalam respons status.
+
 ## Ringkasan
 
 **S.I.G.E.R. CAD** menghubungkan Large Language Model (LLM) modern dengan sesi **SOLIDWORKS** yang sedang berjalan melalui **Model Context Protocol (MCP)**. Alih-alih menghasilkan makro yang rapuh secara membabi buta, orkestrator AI memeriksa geometri model, menjalankan panggilan COM API bertipe melalui STA dispatcher khusus, memverifikasi hasil rebuild fitur, dan menampilkan progres serta pratinjau viewport secara *real-time* langsung di dalam SOLIDWORKS.
@@ -25,10 +57,14 @@
 
 - **Add-in Task Pane Native SOLIDWORKS (`sw-addin`)**: Menanamkan Web UI langsung di dalam SOLIDWORKS menggunakan Microsoft WebView2 dan mengelola siklus hidup backend lokal secara otomatis.
 - **Orkestrator AI Multi-Provider (`ai-orchestrator`)**: Backend FastAPI + *streaming* SSE yang mendukung 9Router (gateway lokal), DeepSeek, SandBase, OpenRouter, dan Gemini dengan *failover* otomatis serta rotasi API key.
-- **Mesin SOLIDWORKS MCP (`cad-engine`)**: Server MCP berbasis C# yang mengendalikan SOLIDWORKS COM API (katalog **165 tool**) dengan keamanan tipe saat kompilasi, *rollback* otomatis jika fitur gagal, pencarian entitas geometris, dan tangkapan layar viewport langsung.
+- **Mesin SOLIDWORKS MCP (`cad-engine`)**: Server MCP berbasis C# yang mengendalikan SOLIDWORKS COM API (katalog **166 tool**) dengan keamanan tipe saat kompilasi, *rollback* otomatis jika fitur gagal, pencarian entitas geometris, dan tangkapan layar viewport langsung.
 - **Keamanan Local-First**: Server hanya bind ke `127.0.0.1`, memvalidasi *origin* browser, dan menjaga seluruh API key tetap terisolasi di `.env`.
 
 ---
+
+## State gating & planner (pasca 4.0.22)
+
+Agen hanya menerima tool yang sah untuk state SOLIDWORKS aktif (`NO_DOC`, `PART_IDLE`, `IN_SKETCH`, `ASSEMBLY_IDLE`), wajib mengirim rencana fitur JSON yang divalidasi Python sebelum geometri, lalu mengeksekusi satu tahap per siklus. Hasil tool memuat ringkasan state, dan error identik berulang memicu rollback serta instruksi perbaikan. Mode otomatis tanpa pertanyaan tetap berlaku. Lihat [state gating dan planner](docs/STATE-GATING-PLANNER.md).
 
 ## Perubahan 4.0.22
 

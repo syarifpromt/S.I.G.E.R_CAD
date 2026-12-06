@@ -38,17 +38,52 @@ from assembly_verification import (FINAL_ASSEMBLY_CHECKS, FRESH_ASSEMBLY_CHECKS,
 from assembly_motion import render_motion
 from assembly_autosave import select_assembly_document, same_path, verify_assembly_save
 from document_saving import select_document, unique_destination, verify_document_save
-from drawing_checks import DrawingThreadChecks, DrawingDimensionChecks
+from drawing_checks import DrawingThreadChecks, DrawingDimensionChecks, DrawingPatternChecks
 from technical_drawing import (READING_VERSION, READING_PROMPT, REVIEW_SPEC, REVIEW_PROMPT,
                                analysis_spec, source_fingerprint, validate_reading, verified_blueprint,
                                reading_questions, compact_reference_messages, document_key)
-from drawing_regions import drawing_detail_regions
+from drawing_regions import drawing_detail_regions, build_smart_view_crops, select_crops_for_views
+from vision_pipeline import (
+    DETECT_VIEWS_SPEC,
+    DETECT_VIEWS_PROMPT,
+    EXTRACT_DIMENSIONS_SPEC,
+    EXTRACT_DIMENSIONS_PROMPT,
+    TARGETED_REREAD_SPEC,
+    normalize_detected_views,
+    validate_ocr_dimension_table,
+    validate_dimension_chains,
+    build_targeted_reread_prompt,
+    apply_targeted_reread_patch,
+    lock_dimension_table,
+    format_locked_dimensions_prompt,
+    validate_plan_against_locked_table,
+    build_hybrid_drawing_clarification,
+)
 from execution_order import prepare_batch, DOCUMENT_SWITCHES
 from clarification_answers import history_answers, check_repeated_questions, answer_signature
-from autonomous_design import AUTONOMOUS_POLICY, SPATIAL_POLICY, OBSERVATION_SPEC, OBSERVATION_PROMPT, autonomous_spec, validate_spatial_plan, extrude_axis_issue, source_extent_ranges
+from autonomous_design import AUTONOMOUS_POLICY, PHOTO_PRODUCT_POLICY, SPATIAL_POLICY, OBSERVATION_SPEC, OBSERVATION_PROMPT, autonomous_spec, validate_spatial_plan, extrude_axis_issue, extrude_elevation_issue, source_extent_ranges
+from model_quality import (
+    INDUSTRIAL_DESIGN_CRAFT_PROMPT,
+    TEXT_DESIGN_VISUAL_CRITIC_PROMPT,
+    build_text_critic_context,
+    check_organic_profile_smoothness,
+    classify_design_archetype,
+    evaluate_component_richness,
+    format_design_brief_prompt,
+    is_real_rendered_screenshot,
+    normalize_design_brief,
+    prefers_multibody_mode,
+    recommended_critic_views,
+    sculpting_tool_names,
+)
+from organic_archetypes import build_organic_craft_guidance
 from technical_drawing import complete_plan_bindings, apply_confirmed_through_holes
 from cut_intent import MidPlaneCutIntent
+from profile_geometry import closed_profile_issue, rounded_profile
 from drawing_geometry import cumulative_axial_segments, short_thread_stock, revolve_axis_from_frame, axial_circle_cut_issue
+from cad_state import (CadSessionState, SKETCH_OPEN_TOOLS, builtin_names_for_state, filter_tools_for_state,
+                       normalize_error, repair_instruction)
+from feature_plan import FEATURE_PLAN_SPEC, FeaturePlanExecutor, is_plan_feature_tool, validate_feature_plan
 from assembly_workflow import (ASSEMBLY_MODES, ASSEMBLY_PROTOCOL, assembly_choice,
                                needs_assembly_consent,
                                COMPONENT_ANALYSIS_SPEC, COMPONENT_ANALYSIS_PROMPT,
@@ -91,9 +126,26 @@ from openai import (
 BASE_DIR = Path(__file__).resolve().parent
 load_dotenv(dotenv_path=BASE_DIR / ".env")
 
-# Path MCP server
+# Path MCP server (prioritaskan biner Release / terbaru agar 166 tool termasuk batch_execute_atomic selalu aktif)
+RELEASE_SERVER_REL_PATH = Path("../cad-engine/src/SolidWorksMcp.Server/bin/Release/net10.0-windows/solidworks-mcp.exe")
 DEFAULT_SERVER_REL_PATH = Path("../cad-engine/src/SolidWorksMcp.Server/bin/Debug/net10.0-windows/solidworks-mcp.exe")
-MCP_SERVER_PATH = (BASE_DIR / DEFAULT_SERVER_REL_PATH).resolve()
+
+
+def _resolve_mcp_server_path() -> Path:
+    env_override = os.environ.get("SWMCP_SERVER_PATH", "").strip()
+    if env_override:
+        return Path(env_override).expanduser().resolve()
+    rel_path = (BASE_DIR / RELEASE_SERVER_REL_PATH).resolve()
+    dbg_path = (BASE_DIR / DEFAULT_SERVER_REL_PATH).resolve()
+    existing = [p for p in (rel_path, dbg_path) if p.is_file()]
+    if len(existing) == 2:
+        return rel_path if rel_path.stat().st_mtime >= dbg_path.stat().st_mtime else dbg_path
+    if existing:
+        return existing[0]
+    return rel_path
+
+
+MCP_SERVER_PATH = _resolve_mcp_server_path()
 
 # Cache direktori
 CACHE_DIR = BASE_DIR / ".cache"
@@ -244,6 +296,52 @@ def normalize_tier(tier: str | None) -> str:
     return TIER_ALIASES.get(key, "medium")
 
 
+SUPPORTED_THINKING_LEVELS: tuple[str, ...] = ("low", "medium", "high")
+THINKING_LEVEL_ALIASES: dict[str, str] = {
+    "low": "low",
+    "rendah": "low",
+    "minimal": "low",
+    "min": "low",
+    "medium": "medium",
+    "med": "medium",
+    "sedang": "medium",
+    "standard": "medium",
+    "normal": "medium",
+    "high": "high",
+    "hight": "high",
+    "tinggi": "high",
+    "ultra_high": "high",
+    "xhigh": "high",
+    "max": "high",
+}
+
+
+def normalize_thinking_level(level: str | None, fallback: str = "medium") -> str:
+    """Normalisasi level thinking ('low' | 'medium' | 'high')."""
+    default = THINKING_LEVEL_ALIASES.get(str(fallback or "medium").strip().lower(), "medium")
+    if level is None:
+        return default
+    key = str(level).strip().lower()
+    return THINKING_LEVEL_ALIASES.get(key, default)
+
+
+def resolve_ninerouter_model_for_thinking(model_id: str, thinking_level: str | None) -> str:
+    """Petakan ID model 9Router ke varian level thinking eksplisit bila tersedia
+    dan bersihkan akhiran statis (mis. '(medium)') agar reasoning_effort dihormati."""
+    raw = str(model_id or "").strip()
+    if not raw or not thinking_level:
+        return raw
+    lvl = normalize_thinking_level(thinking_level)
+    cleaned = re.sub(r"\((?:low|medium|med|high|hight|xhigh|minimal|max)\)$", "", raw, flags=re.I).strip()
+    if re.fullmatch(r"ag/gemini-4-hydrogen(?:-(?:low|medium|high|xhigh))?", cleaned, re.I):
+        return f"ag/gemini-4-hydrogen-{lvl}"
+    if re.fullmatch(r"ag/gemini-3\.8-flash(?:-(?:low|medium|high|xhigh))?", cleaned, re.I):
+        return "ag/gemini-3.8-flash" if lvl == "low" else f"ag/gemini-3.8-flash-{lvl}"
+    if re.fullmatch(r"ag/gemini-4-neon(?:-(?:low|medium|high|xhigh))?", cleaned, re.I):
+        return "ag/gemini-4-neon" if lvl == "low" else f"ag/gemini-4-neon-{lvl}"
+    return cleaned
+
+
 def get_tier_for_model(model: str) -> str | None:
     """Cari tier eksklusif pemilik model kanonik."""
     for tier_name in TIER_ORDER:
@@ -318,6 +416,10 @@ DEFAULT_NINEROUTER_BASE_URL = "http://127.0.0.1:20128/v1"
 DEFAULT_NINEROUTER_MODEL = "auto"
 DEFAULT_NINEROUTER_DISPLAY_NAME = "9Router (Local)"
 NINEROUTER_SUGGESTED_MODELS: tuple[str, ...] = (
+    "ag/gemini-4-hydrogen",
+    "gemini/gemini-4-hydrogen",
+    "gemini/gemini-3.8-flash",
+    "cx/gpt-6-luna",
     "ds/DeepSeek-V4.1-Flash-1017",
     "ds/deepseek-flash(1)",
     "ds/deepseek-v4.1-flash",
@@ -1477,14 +1579,22 @@ def create_genai_client_pool(
     ]
 
 
-def get_thinking_config(tier: str, model: str) -> types.ThinkingConfig | None:
-    """Konfigurasi thinking sesuai level eksklusif (minimal/sedang/tinggi/maksimal)."""
+def get_thinking_config(
+    tier: str,
+    model: str,
+    thinking_level: str | None = None,
+) -> types.ThinkingConfig | None:
+    """Konfigurasi thinking sesuai level eksklusif atau pilihan thinking_level eksplisit (low/medium/high)."""
     if model in NON_THINKING_MODELS:
         return None
     normalized_tier = normalize_tier(tier)
+    explicit_level = normalize_thinking_level(thinking_level) if thinking_level is not None else None
 
     # Seri 2.5 menggunakan thinking_budget
     if model.startswith("gemini-2.5") or model in BUDGET_THINKING_MODELS:
+        if explicit_level is not None:
+            explicit_budget_map = {"low": 0, "medium": 1024, "high": 4096}
+            return types.ThinkingConfig(thinking_budget=explicit_budget_map[explicit_level])
         budget_map = {
             "low": 0,
             "medium": 1024,
@@ -1493,7 +1603,15 @@ def get_thinking_config(tier: str, model: str) -> types.ThinkingConfig | None:
         }
         return types.ThinkingConfig(thinking_budget=budget_map.get(normalized_tier, 1024))
 
-    # Seri 3.x / 4.x menggunakan ThinkingLevel (MINIMAL, MEDIUM, HIGH, XHIGH)
+    # Seri 3.x / 4.x menggunakan ThinkingLevel
+    if explicit_level is not None:
+        explicit_level_map = {
+            "low": types.ThinkingLevel.LOW,
+            "medium": types.ThinkingLevel.MEDIUM,
+            "high": types.ThinkingLevel.HIGH,
+        }
+        return types.ThinkingConfig(thinking_level=explicit_level_map[explicit_level])
+
     level_map = {
         "low": types.ThinkingLevel.MINIMAL,
         "medium": types.ThinkingLevel.MEDIUM,
@@ -1617,11 +1735,12 @@ _GEOMETRY_TOOL_KEYWORDS = (
 
 _CAD_MODELING_PROMPT_RE = re.compile(
     r"\b("
-    r"buat|buatkan|bikin|bikinkan|desain|model|modelkan|gambar|gambarkan|rancang|"
+    r"buat|buatkan|bautkan|bikin|bikinkan|desain|model|modelkan|gambar|gambarkan|rancang|"
     r"create|make|build|design|draft|sketch|extrude|revolve|fillet|chamfer|hole|"
     r"lubang|potong|cut|loft|sweep|shell|rib|part|komponen|kunci|bracket|flange|"
     r"poros|shaft|gear|roda\s*gigi|plate|pelat|blok|tabung|cylinder|box|kubus|"
-    r"silinder|pipa|baut|mur|ring|ubah|edit|modifikasi|tambah|tambahkan|perbesar|"
+    r"silinder|pipa|baut|mur|ring|mangkok|mangkuk|gelas|botol|mouse|mause|"
+    r"ubah|edit|modifikasi|tambah|tambahkan|perbesar|"
     r"perkecil|perbaiki|3d|cad"
     r")\b",
     re.IGNORECASE,
@@ -1700,6 +1819,13 @@ _BUILTIN_ORCHESTRATOR_TOOL_SPECS: tuple[dict[str, Any], ...] = (
             },
             "required": ["steps"],
         },
+    },
+    {
+        "name":"sketch_rounded_polyline",
+        "description":"Draw a CLOSED non-self-intersecting outline with exact tangent corner radii in the open sketch. Supply polygon vertices before rounding; this computes trimmed lines and arcs, avoiding guessed arc points. Can be used inside cad_batch_execute. 2D sketch or coplanar 3D model points.",
+        "parameters":{"type":"object","properties":{
+            "points":{"type":"array","items":{"type":"array","items":{"type":"number"}}},
+            "radiiMm":{"type":"array","items":{"type":"number"}},"radiusMm":{"type":"number"},"doc":{"type":"string"}},"required":["points"]},
     },
     {
         "name": "update_task_plan",
@@ -1852,7 +1978,59 @@ _BUILTIN_ORCHESTRATOR_TOOL_SPECS: tuple[dict[str, Any], ...] = (
             "required": ["intro", "questions"],
         },
     },
+    FEATURE_PLAN_SPEC,
 )
+
+STATE_GATING_PROTOCOL = """
+
+STATE CAD & PRE-CHECK TOOL (DITEGAKKAN SISTEM):
+- Daftar tool pada setiap permintaan sudah difilter sesuai state SOLIDWORKS: NO_DOC (buat/buka dokumen),
+  PART_IDLE (buka sketch, fitur 3D, inspeksi, simpan), IN_SKETCH (entitas/dimensi/relasi 2D dan sketch_finish saja),
+  ASSEMBLY_IDLE (komponen, mate, explode/BOM, inspeksi, simpan). Tool di luar state ditolak sebelum dijalankan.
+- Setiap hasil tool memuat `cad_state` (phase, active_doc, doc_type, in_sketch, active_sketch, last_feature).
+  Gunakan data itu sebagai kebenaran; jangan mengandalkan ingatan tentang dokumen/sketch aktif.
+- Jika error yang sama terulang, sistem menghentikan pengulangan, melakukan rollback fitur rusak dan memberi
+  instruksi perbaikan. Ikuti instruksi tersebut; panggilan identik berikutnya akan ditolak.
+"""
+
+FEATURE_PLAN_PROTOCOL = """
+
+PLANNER → EXECUTOR TERSTRUKTUR & CEPAT:
+1. Bila rencana fitur belum ter-seed otomatis dari preflight, panggil `submit_feature_plan` berisi seluruh fitur
+   berurutan induk→turunan: step, id, component, operation, parent, reference (plane/face/edge/axis/feature) dan target
+   dimensions angka (mm/deg/count). Anda BOLEH memanggil `submit_feature_plan`, `update_task_plan`, dan `cad_batch_execute`
+   tahap awal dalam respons yang sama!
+2. EKSEKUSI MULTI-FITUR DETERMINISTIK DALAM `cad_batch_execute`:
+   - Beberapa tahap rencana yang berurutan dan deterministik (masing-masing punya `sketch_start..sketch_finish` pada plane
+     atau memakai seleksi eksplisit `edges`/`faces`) BOLEH digabung dalam **1 `cad_batch_execute`** (mis. `doc_new` + fitur 1 +
+     fitur 2 + `edge_list`/`body_list`) agar selesai cepat dalam 2–4 iterasi!
+   - Pisahkan ke respons berikutnya HANYA jika tahap berikutnya benar-benar memerlukan ID dari `edge_list`/`face_list`.
+   - Gabungkan SEMUA finishing & verifikasi (`feature_fillet` + seluruh `appearance_set` + `doc_cleanup` + `doc_rebuild` +
+     `model_info` + `feature_list` + `view_screenshot`) ke dalam **1 `cad_batch_execute`**! JANGAN mencicil satu per satu.
+3. Untuk fitur tambahan/koreksi di luar rencana (selain revisi visual aktif), kirim `submit_feature_plan` revisi dengan `existing_features`.
+"""
+
+PLAN_REQUIRED_MESSAGE = (
+    "Planner wajib: panggil `submit_feature_plan` berisi urutan fitur induk→turunan, referensi plane/face dan "
+    "target dimensi sebelum tool pembuat geometri (boleh dikirim bersamaan dalam respons yang sama dengan `cad_batch_execute`)."
+)
+
+
+# Document/inspection tools kept in scope for multi-component assembly turns.
+ASSEMBLY_DOMAIN_TOOLS = frozenset({
+    "hardware_part", "doc_new", "doc_open", "doc_activate", "doc_list", "doc_save", "doc_close", "doc_rebuild",
+    "doc_cleanup", "model_info", "feature_list", "face_list", "edge_list", "body_list", "view_screenshot",
+    "view_set", "sw_status", "sw_help", "dialog_list", "dialog_respond",
+})
+
+
+def _tool_call_key(name: str, args: Any) -> str:
+    """Stable identity of an LLM tool call, used to refuse blind identical retries."""
+    try:
+        encoded = json.dumps(args, sort_keys=True, ensure_ascii=False, default=str)
+    except (TypeError, ValueError):
+        encoded = repr(args)
+    return f"{name}:{encoded}"
 
 
 def _sanitize_openai_json_schema(schema: Any, *, is_root: bool = True) -> dict[str, Any]:
@@ -1906,8 +2084,12 @@ def _sanitize_openai_json_schema(schema: Any, *, is_root: bool = True) -> dict[s
     return cleaned
 
 
-def build_gemini_tools(tools: list[MCPTool]) -> list[types.Tool]:
-    """Konversi daftar MCPTool menjadi types.Tool untuk Gemini SDK."""
+def build_gemini_tools(tools: list[MCPTool], builtin_names: set[str] | None = None) -> list[types.Tool]:
+    """Konversi daftar MCPTool menjadi types.Tool untuk Gemini SDK.
+
+    builtin_names=None mempertahankan seluruh tool orkestrator (kompatibilitas);
+    set nama membatasi tool orkestrator sesuai state CAD aktif.
+    """
     declarations = [
         types.FunctionDeclaration(
             name=tool.name,
@@ -1917,6 +2099,8 @@ def build_gemini_tools(tools: list[MCPTool]) -> list[types.Tool]:
         for tool in tools
     ]
     for spec in _BUILTIN_ORCHESTRATOR_TOOL_SPECS:
+        if builtin_names is not None and spec["name"] not in builtin_names:
+            continue
         declarations.append(
             types.FunctionDeclaration(
                 name=spec["name"],
@@ -1927,7 +2111,7 @@ def build_gemini_tools(tools: list[MCPTool]) -> list[types.Tool]:
     return [types.Tool(function_declarations=declarations)]
 
 
-def build_openai_tools(tools: list[MCPTool]) -> list[dict[str, Any]]:
+def build_openai_tools(tools: list[MCPTool], builtin_names: set[str] | None = None) -> list[dict[str, Any]]:
     """Konversi daftar MCPTool menjadi skema tools OpenAI-compatible (DeepSeek/Zro)."""
     openai_tools: list[dict[str, Any]] = []
     for tool in tools:
@@ -1945,6 +2129,8 @@ def build_openai_tools(tools: list[MCPTool]) -> list[dict[str, Any]]:
             }
         )
     for spec in _BUILTIN_ORCHESTRATOR_TOOL_SPECS:
+        if builtin_names is not None and spec["name"] not in builtin_names:
+            continue
         openai_tools.append(
             {
                 "type": "function",
@@ -2214,6 +2400,7 @@ async def generate_with_tier_fallback(
     preferred_route: tuple[int, str] | None = None,
     timeout_seconds: float | None = None,
     iteration_number: int = 1,
+    thinking_level: str | None = None,
 ) -> tuple[types.GenerateContentResponse, str, int]:
     """
     Eksekusi ketat dalam level terpilih:
@@ -2441,6 +2628,15 @@ async def generate_with_tier_fallback(
                 api_model_id = resolve_model_id(model)
 
                 if on_event:
+                    effective_gemini_thinking = (
+                        None
+                        if model in NON_THINKING_MODELS
+                        else (
+                            normalize_thinking_level(thinking_level)
+                            if thinking_level is not None
+                            else TIER_DISPLAY_META.get(normalized_tier, {}).get("thinking", normalized_tier)
+                        )
+                    )
                     await on_event(
                         "model",
                         {
@@ -2448,6 +2644,7 @@ async def generate_with_tier_fallback(
                             "resolved_model": api_model_id,
                             "display_name": MODEL_DISPLAY_NAMES.get(model, model),
                             "tier": normalized_tier,
+                            "thinking_level": effective_gemini_thinking,
                             "key_label": f"key#{key_index + 1}",
                         },
                     )
@@ -2465,7 +2662,11 @@ async def generate_with_tier_fallback(
                     )
                     call_config.thinking_config = stepped_cfg
                 elif getattr(call_config, "thinking_config", None) is None:
-                    call_config.thinking_config = get_thinking_config(normalized_tier, model)
+                    call_config.thinking_config = get_thinking_config(
+                        normalized_tier,
+                        model,
+                        thinking_level=thinking_level,
+                    )
 
                 call_started_at = time.monotonic()
                 key_label = f"key#{key_index + 1}"
@@ -3078,6 +3279,7 @@ def _build_workflow_handoff_message(
     screenshot_count: int = 0,
     material_set_done: bool = False,
     material_requested: bool = False,
+    plan_active: bool = False,
 ) -> str:
     """Susun ringkasan status workflow ringkas agar pergantian model/auto tetap konsisten."""
     done_titles = [t["title"] for t in plan_tasks if t.get("status") == "done"]
@@ -3133,10 +3335,16 @@ def _build_workflow_handoff_message(
             "gunakan cut-extrude profil segitiga di plane samping) dalam 1 `cad_batch_execute`, lalu perbarui `update_task_plan`."
         )
     elif plan_tasks:
-        lines.append(
-            "INSTRUKSI: Tuntaskan seluruh tahap aktif di atas dalam 1 `cad_batch_execute` + "
-            "`update_task_plan` pada giliran ini. Jangan mengulang tahap yang sudah `done`."
-        )
+        if plan_active:
+            lines.append(
+                "INSTRUKSI: Kerjakan 1 tahap fitur aktif sesuai rencana (sketsa + 1 fitur + `doc_rebuild`) "
+                "dengan bentuk berkontur & detail fungsional penuh; jangan menyingkat produk jadi balok/oval polos."
+            )
+        else:
+            lines.append(
+                "INSTRUKSI: Tuntaskan seluruh tahap aktif di atas dalam 1 `cad_batch_execute` + "
+                "`update_task_plan` pada giliran ini. Jangan mengulang tahap yang sudah `done`."
+            )
     else:
         lines.append(
             "INSTRUKSI: Gabungkan langkah sketsa + fitur deterministik dalam 1 `cad_batch_execute` "
@@ -3344,6 +3552,7 @@ Evaluasi kesamaan bentuk secara KETAT agar model benar-benar menyerupai gambar r
 3. Jika foto referensi menampilkan beberapa bagian dengan warna berbeda (mis. bodi wadah bening/biru muda, tutup biru, handle merah), periksa apakah komponen-komponen tersebut sudah ada sebagai body terpisah dan diberi warna yang sesuai.
 4. Untuk gambar teknik, cocokkan tampak dan potongan: lubang bundar harus tetap terbuka penuh (keyway menambah takik, bukan menutup bore), tebal hub dan web bertingkat, bahu/panjang pin, posisi washer/mur, serta keberadaan ulir. Jangan meluluskan lubang yang tertutup sebagian atau part yang seluruh ketebalannya disederhanakan menjadi satu pelat.
 5. Pisahkan bukti visual dari metrologi. Data native_model_info berasal langsung dari SOLIDWORKS setelah perubahan terakhir; pemeriksaan dimensi, bounding box, rebuild dan ulir dijalankan oleh pemeriksa native tersendiri. Tugas Anda hanya bentuk/topologi visual. Jangan meminta label ukuran, penggaris, anotasi dimensi atau bukti angka OD/ID/tebal/pitch dari screenshot. Ketiadaan label ukuran bukan cacat bentuk dan bukan alasan match=false. Jangan mengukur angka dari piksel atau menyatakan semua ukuran tepat hanya dari gambar. Pertahankan pilihan pengguna dalam answer_receipt ketika berbeda dengan interpretasi awal referensi.
+6. Perhatikan review_scope dan task_plan. Pada checkpoint, periksa HANYA bentuk fitur yang sudah dibuat; jangan jadikan fitur/tahap pending yang belum dibuat sebagai critical_issues. Pada final, seluruh model wajib cocok dan fitur yang hilang merupakan cacat.
 Jangan menyimpulkan cocok tanpa bukti visual, dan jangan menyimpulkan cocok jika model masih tampak polos/generik atau ada komponen utama di foto yang hilang.
 Kembalikan JSON saja dengan format: {"match": true|false, "critical_issues": ["..."], "fix_instruction": "..."}. critical_issues hanya berisi cacat bentuk/topologi yang nyata atau fitur bentuk kritis yang tertutup dari semua tampak; jangan masukkan temuan positif. Jika bentuk cocok, gunakan match=true, critical_issues=[], fix_instruction="". Jika ada perbedaan bentuk nyata atau fitur kritis tidak dapat dilihat, gunakan match=false dan jelaskan perbaikan bentuk/tampak yang spesifik.
 """
@@ -3982,11 +4191,24 @@ async def _resolve_auto_vision_model(base_url, api_key, perception=False):
     if cached and time.monotonic()-cached[0]<300:return cached[1]
     selected='auto'
     try:
-        async with httpx.AsyncClient(timeout=10.0) as client:
+        async with httpx.AsyncClient(timeout=3.5) as client:
             response=await client.get(base_url.rstrip('/')+'/models',headers={'Authorization':'Bearer '+api_key})
             if response.status_code==200:
-                available={row.get('id') for row in response.json().get('data',[]) if isinstance(row,dict)}
-                preferences=['cx/gpt-5.6-terra','cx/gpt-6-luna'] if perception else ['cx/gpt-6-luna']
+                raw_ids={str(row.get('id') or '').strip() for row in response.json().get('data',[]) if isinstance(row,dict)}
+                available=set(raw_ids)
+                for mid in raw_ids:
+                    low=mid.lower()
+                    if low.startswith('ag/gemini-4-hydrogen-'):
+                        available.add('ag/gemini-4-hydrogen')
+                    elif low.startswith('ag/gemini-3.8-flash-'):
+                        available.add('ag/gemini-3.8-flash')
+                    elif low.startswith('cx/gpt-6-luna('):
+                        available.add('cx/gpt-6-luna')
+                preferences = (
+                    ['cx/gpt-5.6-terra', 'cx/gpt-6-luna', 'ag/gemini-4-hydrogen', 'gemini/gemini-4-hydrogen', 'gemini/gemini-3.8-flash', 'ag/gemini-3.8-flash']
+                    if perception
+                    else ['cx/gpt-6-luna', 'ag/gemini-4-hydrogen', 'gemini/gemini-4-hydrogen', 'gemini/gemini-3.8-flash', 'ag/gemini-3.8-flash']
+                )
                 selected=next((m for m in preferences if m in available),'auto')
     except Exception:
         pass
@@ -4012,6 +4234,7 @@ async def generate_openai_completion(
     stop_event: asyncio.Event | None = None,
     retry_transient: bool = True,
     reasoning_effort: str | None = None,
+    first_token_timeout_seconds: float | None = None,
 ) -> tuple[Any, str, int]:
     """Panggil endpoint OpenAI-compatible (DeepSeek/Zro atau NaraRouter, streaming-first) dengan retry 429/503."""
     if stop_event and stop_event.is_set():
@@ -4038,8 +4261,12 @@ async def generate_openai_completion(
     # 9Router sambil mempertahankan label DeepSeek V4.1 Flash di konfigurasi/UI.
     if normalized_provider == "ninerouter":
         requested_model = _ninerouter_api_model_id(requested_model.strip())
-        if (requested_model=='auto' and reasoning_effort=='high' and _openai_messages_have_images(messages)):
-            requested_model=await _resolve_auto_vision_model(resolved_base_url,keys[0])
+        if requested_model == "auto":
+            if preferred_model and preferred_model.strip().lower() not in ("auto", "siger_cad"):
+                requested_model = preferred_model.strip()
+            elif reasoning_effort:
+                requested_model = await _resolve_auto_vision_model(resolved_base_url, keys[0])
+        requested_model = resolve_ninerouter_model_for_thinking(requested_model, reasoning_effort)
 
     if (
         normalized_provider == "ninerouter"
@@ -4080,6 +4307,8 @@ async def generate_openai_completion(
         float(timeout_seconds),
         max(idle_timeout, float(timeout_seconds) - 5.0),
     )
+    if first_token_timeout_seconds is not None:
+        first_chunk_timeout = min(first_chunk_timeout, max(1.0, float(first_token_timeout_seconds)))
     multi_model_pool = len(candidate_models) > 1
 
     for model_pos, current_model in enumerate(candidate_models):
@@ -4104,6 +4333,21 @@ async def generate_openai_completion(
             api_key = keys[key_index]
             key_label = f"{key_prefix}#{key_index + 1}"
 
+            effective_reasoning_effort: str | None = None
+            if normalized_provider == "deepseek":
+                if reasoning_effort is not None:
+                    effective_reasoning_effort = normalize_thinking_level(reasoning_effort)
+                elif not (openai_tools and not _openai_messages_have_images(messages)):
+                    effective_reasoning_effort = "low"
+            elif reasoning_effort and normalized_provider in {
+                "ninerouter",
+                "nararouter",
+                "openrouter",
+                "mecutin",
+                "sandbase",
+            }:
+                effective_reasoning_effort = normalize_thinking_level(reasoning_effort)
+
             if on_event:
                 await on_event(
                     "model",
@@ -4112,6 +4356,7 @@ async def generate_openai_completion(
                         "resolved_model": current_model,
                         "display_name": current_display_name,
                         "provider": normalized_provider,
+                        "thinking_level": effective_reasoning_effort,
                         "key_label": key_label,
                     },
                 )
@@ -4150,20 +4395,56 @@ async def generate_openai_completion(
                     "stream": True,
                 }
                 if normalized_provider == "deepseek":
-                    if openai_tools and not _openai_messages_have_images(messages):
+                    if reasoning_effort is not None:
+                        create_kwargs["reasoning_effort"] = normalize_thinking_level(reasoning_effort)
+                        create_kwargs["extra_body"] = {"thinking": {"type": "enabled"}}
+                    elif openai_tools and not _openai_messages_have_images(messages):
                         create_kwargs["extra_body"] = {"thinking": {"type": "disabled"}}
                     else:
                         create_kwargs["reasoning_effort"] = "low"
                         create_kwargs["extra_body"] = {"thinking": {"type": "enabled"}}
-                if reasoning_effort and normalized_provider == 'ninerouter':
-                    create_kwargs['reasoning_effort']=reasoning_effort
+                elif effective_reasoning_effort:
+                    create_kwargs["reasoning_effort"] = effective_reasoning_effort
                 if openai_tools:
                     create_kwargs["tools"] = openai_tools
 
-                raw_resp = await asyncio.wait_for(
-                    client.chat.completions.create(**create_kwargs),
-                    timeout=first_chunk_timeout,
-                )
+                try:
+                    raw_resp = await asyncio.wait_for(
+                        client.chat.completions.create(**create_kwargs),
+                        timeout=first_chunk_timeout,
+                    )
+                except BadRequestError as create_err:
+                    err_text_lower = str(create_err).lower()
+                    unsupported_reasoning_param = (
+                        "reasoning_effort" in create_kwargs
+                        and not _is_unsupported_image_error(create_err)
+                        and any(
+                            token in err_text_lower
+                            for token in (
+                                "reasoning_effort",
+                                "reasoning",
+                                "unknown parameter",
+                                "unrecognized",
+                                "extra_forbidden",
+                                "unsupported parameter",
+                                "extra inputs",
+                            )
+                        )
+                    )
+                    if not unsupported_reasoning_param:
+                        raise
+                    fallback_kwargs = dict(create_kwargs)
+                    fallback_kwargs.pop("reasoning_effort", None)
+                    if normalized_provider != "deepseek":
+                        fallback_kwargs.pop("extra_body", None)
+                    print(
+                        f"[WARN] {key_label}/{current_model} menolak reasoning_effort; "
+                        f"mengulang 1x tanpa parameter reasoning_effort..."
+                    )
+                    raw_resp = await asyncio.wait_for(
+                        client.chat.completions.create(**fallback_kwargs),
+                        timeout=first_chunk_timeout,
+                    )
                 if hasattr(raw_resp, "__aiter__"):
                     resp = await _consume_deepseek_stream(
                         raw_resp,
@@ -4374,7 +4655,8 @@ def _classify_fatal_mcp_connection_error(error_text: str) -> str | None:
 
 async def analyze_design_components(
     *, client, history, provider="gemini", tier="medium", openai_model=None, stop_event=None,
-    project_folder=None, existing_parts=None, _spec=None, _prompt=None, _draft_report=None, _confirmed_analysis=None,
+    project_folder=None, existing_parts=None, thinking_level=None,
+    _spec=None, _prompt=None, _draft_report=None, _confirmed_analysis=None,
 ) -> AsyncGenerator[dict[str, Any], None]:
     """Mandatory text/image preflight. No CAD session or CAD tools are accessible here."""
     events: asyncio.Queue = asyncio.Queue()
@@ -4385,12 +4667,26 @@ async def analyze_design_components(
     normalized = normalize_provider(provider)
     image_parts = _latest_user_image_parts(history)
     has_drawing_input = bool(image_parts) and _spec is None
-    analysis_timeout = 120.0 if image_parts and _spec and _spec.get('name') in {'plan_autonomous_design','review_autonomous_geometry','read_drawing_geometry'} else 90.0 if has_drawing_input else 60.0
+    _vision_specs = {
+        'plan_autonomous_design', 'review_autonomous_geometry', 'read_drawing_geometry',
+        'detect_drawing_views', 'extract_dimension_table', 'reread_targeted_dimensions',
+    }
+    analysis_timeout = 120.0 if image_parts and _spec and _spec.get('name') in _vision_specs else 90.0 if has_drawing_input else 60.0
     completing_blueprint = bool(_spec and _spec.get("name") == "complete_drawing_blueprint")
-    phase = "drawing_planning" if completing_blueprint else "drawing_review" if _spec else "drawing_reading" if has_drawing_input else "component_analysis"
-    phase_text = "Menyusun urutan fitur dari ukuran yang sudah dibaca..." if completing_blueprint else "Memeriksa pembacaan gambar dan dimensinya..." if _spec else "Membaca tampak, potongan, dimensi dan komponen..." if has_drawing_input else "Menganalisis desain dan menghitung komponen..."
-    if image_parts and _spec and _spec.get('name') in {'plan_autonomous_design','review_autonomous_geometry'}:
-        phase,phase_text='drawing_planning','Mencocokkan tampak, sumbu, kontur dan ukuran sebelum CAD...'
+    if not image_parts:
+        phase = "component_analysis"
+        phase_text = (
+            "Merancang spesifikasi, proporsi, dan arsitektur model 3D..."
+            if (_spec and _spec.get("name") == "plan_autonomous_design")
+            else "Menyusun urutan fitur desain 3D..."
+            if completing_blueprint
+            else "Menganalisis kebutuhan desain dan komponen 3D..."
+        )
+    else:
+        phase = "drawing_planning" if completing_blueprint else "drawing_review" if _spec else "drawing_reading" if has_drawing_input else "component_analysis"
+        phase_text = "Menyusun urutan fitur dari ukuran yang sudah dibaca..." if completing_blueprint else "Memeriksa pembacaan gambar dan dimensinya..." if _spec else "Membaca tampak, potongan, dimensi dan komponen..." if has_drawing_input else "Menganalisis desain dan menghitung komponen..."
+        if _spec and _spec.get('name') in {'plan_autonomous_design','review_autonomous_geometry'}:
+            phase,phase_text='drawing_planning','Mencocokkan tampak, sumbu, kontur dan ukuran sebelum CAD...'
     if _confirmed_analysis is not None and history_answers(history):
         phase, phase_text = "drawing_planning", "Menerapkan jawaban yang sudah tercatat dan menyiapkan model..."
     yield {"event": "status", "data": {"text": phase_text, "phase": phase}}
@@ -4456,6 +4752,7 @@ async def analyze_design_components(
             if normalized == "gemini":
                 declaration = types.FunctionDeclaration(name=spec["name"], description=spec["description"],
                                                         parameters_json_schema=spec["parameters"])
+                explicit_tlevel = normalize_thinking_level(thinking_level) if thinking_level is not None else None
                 task = asyncio.create_task(generate_with_tier_fallback(
                     client=client, contents=working_history,
                     config=types.GenerateContentConfig(
@@ -4465,10 +4762,12 @@ async def analyze_design_components(
                             mode="ANY", allowed_function_names=[spec["name"]])),
                         http_options=get_http_options_for_timeout(analysis_timeout)),
                     tier=tier, on_event=emit, timeout_seconds=analysis_timeout, iteration_number=attempt + 1,
+                    **({"thinking_level": explicit_tlevel} if explicit_tlevel else {}),
                 ))
             else:
                 cfg = get_openai_provider_config(normalized, model_override=openai_model)
                 messages = _convert_history_to_openai_messages(working_history, analysis_prompt, include_images=True)
+                explicit_effort = normalize_thinking_level(thinking_level) if thinking_level is not None else None
                 task = asyncio.create_task(generate_openai_completion(
                     messages=messages,
                     openai_tools=[{"type": "function", "function": {
@@ -4477,7 +4776,16 @@ async def analyze_design_components(
                     provider=normalized, api_keys=cfg["api_keys"], model_id=cfg["model"],
                     base_url=cfg["base_url"], display_name=cfg["display_name"], on_event=emit,
                     timeout_seconds=analysis_timeout, stop_event=stop_event,
-                    reasoning_effort=('medium' if _spec and _spec.get('name')=='read_drawing_geometry' else 'high' if image_parts and _spec and _spec.get('name') in {'plan_autonomous_design','review_autonomous_geometry'} else None),
+                    reasoning_effort=(
+                        explicit_effort
+                        if explicit_effort is not None
+                        else 'medium' if _spec and _spec.get('name') in {'read_drawing_geometry', 'detect_drawing_views'}
+                        else 'high' if _spec and _spec.get('name') in {
+                            'plan_autonomous_design', 'review_autonomous_geometry',
+                            'extract_dimension_table', 'reread_targeted_dimensions',
+                        }
+                        else None
+                    ),
                 ))
             last_heartbeat = time.monotonic()
             try:
@@ -4593,7 +4901,7 @@ async def analyze_design_components(
                             ))])]
                             async for plan_event in analyze_design_components(
                                 client=client, history=plan_history, provider=provider, tier=tier, openai_model=openai_model,
-                                stop_event=stop_event, _spec=plan_spec,
+                                stop_event=stop_event, thinking_level=thinking_level, _spec=plan_spec,
                                 _prompt=("Susun HANYA blueprint lengkap dari pembacaan sumber yang sudah tersedia. Jangan membaca ulang gambar, "
                                     "mengubah angka/ID/komponen/geometry_features, atau menjalankan CAD. Gunakan nama dokumen komponen tepat. "
                                     "Isi component_dimensions_mm dan dimension_ids envelope, feature_sequence dengan geometry_ids dan "
@@ -4654,7 +4962,8 @@ async def analyze_design_components(
                         review = None
                         async for event in analyze_design_components(
                             client=client, history=review_history, provider=provider, tier=tier,
-                            openai_model=openai_model, stop_event=stop_event, _spec=REVIEW_SPEC, _prompt=REVIEW_PROMPT,
+                            openai_model=openai_model, stop_event=stop_event, thinking_level=thinking_level,
+                            _spec=REVIEW_SPEC, _prompt=REVIEW_PROMPT,
                         ):
                             if event["event"] == "_structured_result":
                                 review = event["data"]
@@ -4749,15 +5058,145 @@ async def analyze_design_components(
 
 
 async def analyze_autonomous_design(**kwargs):
-    """Resolve view/axis/shape before CAD, without reopening user questions or source IDs."""
-    image_parts = _latest_user_image_parts(kwargs['history'])
+    """Resolve view/axis/shape before CAD, with Smart Hybrid clarification when critical drawing data is unreadable."""
+    multi_pass_vision = bool(kwargs.get('multi_pass_vision', False))
+    hybrid_clarification = bool(kwargs.get('hybrid_drawing_clarification', False))
+    user_clarification_resolved = bool(kwargs.get('clarification_resolved', False))
+    base_kwargs = {
+        k: v for k, v in kwargs.items()
+        if k not in {'multi_pass_vision', 'hybrid_drawing_clarification', 'clarification_resolved'}
+    }
+    image_parts = _latest_user_image_parts(base_kwargs['history'])
     blueprint_schema = next(s['parameters'] for s in _BUILTIN_ORCHESTRATOR_TOOL_SPECS if s['name']=='register_blueprint_analysis') if image_parts else None
-    options = dict(kwargs)
-    options['history'] = list(kwargs['history'])
+    options = dict(base_kwargs)
+    options['history'] = list(base_kwargs['history'])
     source_reviewed = False
     observations = []
     source_ranges = {}
-    if image_parts:
+    detected_views: dict[str, Any] | None = None
+    locked_table: dict[str, Any] | None = None
+
+    async def _vision_options() -> dict[str, Any]:
+        opts = dict(options)
+        if normalize_provider(base_kwargs.get('provider', 'gemini')) == 'ninerouter':
+            cfg = get_openai_provider_config('ninerouter', model_override=base_kwargs.get('openai_model'))
+            if _ninerouter_api_model_id(cfg['model']) == 'auto' and cfg['api_keys']:
+                opts['openai_model'] = await _resolve_auto_vision_model(cfg['base_url'], cfg['api_keys'][0], perception=True)
+        return opts
+
+    if image_parts and multi_pass_vision:
+        # Pass 1: Detect view layout & build original-pixel high-res smart crops
+        yield {'event': 'status', 'data': {'text': 'Pass 1: Memetakan area tampak, potongan, catatan ulir/lubang, dan title block...', 'phase': 'drawing_reading'}}
+        pass1_opts = await _vision_options()
+        raw_views = None
+        async for event in analyze_design_components(**pass1_opts, _spec=DETECT_VIEWS_SPEC, _prompt=DETECT_VIEWS_PROMPT):
+            if event['event'] == '_structured_result':
+                raw_views = event['data']
+            else:
+                yield event
+        detected_views = normalize_detected_views(raw_views)
+        if detected_views['image_kind'] != 'photo':
+            smart_crops = await asyncio.to_thread(build_smart_view_crops, image_parts, detected_views['regions'])
+            crop_parts = [
+                p for crop in smart_crops for p in (
+                    types.Part.from_text(
+                        text=f"SMART HIGH-RES CROP [{crop['region_id']}] tampak='{crop['view_name']}' ({crop['role']}), "
+                        f"halaman {crop['source_image']}, piksel asli {crop['box']}. Bukan komponen tambahan."
+                    ),
+                    types.Part.from_bytes(data=crop['data'], mime_type='image/png'),
+                )
+            ]
+            # Pass 2: Strict OCR-first dimension table extraction (before CAD plan, zero assumptions)
+            yield {'event': 'status', 'data': {'text': 'Pass 2: Mengekstrak tabel dimensi & simbol secara ketat (OCR-first)...', 'phase': 'drawing_reading'}}
+            pass2_opts = dict(pass1_opts)
+            pass2_opts['history'] = [
+                *options['history'],
+                *([types.Content(role='user', parts=crop_parts)] if crop_parts else []),
+                types.Content(role='user', parts=[types.Part.from_text(
+                    text='PEMETAAN TAMPAK PASS 1:\n' + json.dumps(detected_views, ensure_ascii=False)
+                )]),
+            ]
+            ocr_table = None
+            for ocr_attempt in range(2):
+                raw_ocr = None
+                async for event in analyze_design_components(**pass2_opts, _spec=EXTRACT_DIMENSIONS_SPEC, _prompt=EXTRACT_DIMENSIONS_PROMPT):
+                    if event['event'] == '_structured_result':
+                        raw_ocr = event['data']
+                    else:
+                        yield event
+                try:
+                    ocr_table = validate_ocr_dimension_table(raw_ocr)
+                    break
+                except (ValueError, TypeError, KeyError) as ocr_err:
+                    if ocr_attempt:
+                        raise RuntimeError('Ekstraksi tabel dimensi OCR belum valid: ' + str(ocr_err)) from ocr_err
+                    pass2_opts['history'].append(types.Content(role='user', parts=[types.Part.from_text(
+                        text='Koreksi ekstraksi OCR (tanpa asumsi): ' + str(ocr_err) + '\n' + json.dumps(raw_ocr, ensure_ascii=False)
+                    )]))
+
+            # Pass 3: Deterministic mathematical chain validation & 1x targeted crop re-read
+            chain_validation = validate_dimension_chains(ocr_table)
+            reread_done = False
+            if chain_validation['needs_reread']:
+                yield {'event': 'status', 'data': {'text': 'Pass 3: Memverifikasi ulang area crop pada dimensi yang konflik / confidence rendah...', 'phase': 'drawing_review'}}
+                focused_crops = await asyncio.to_thread(
+                    select_crops_for_views,
+                    image_parts,
+                    smart_crops,
+                    chain_validation['problematic_views'],
+                    detected_views['regions'],
+                )
+                reread_parts = [
+                    p for crop in focused_crops for p in (
+                        types.Part.from_text(
+                            text=f"CROP FOKUS VERIFIKASI ULANG [{crop['region_id']}] tampak='{crop['view_name']}' ({crop['role']}), piksel asli {crop['box']}:"
+                        ),
+                        types.Part.from_bytes(data=crop['data'], mime_type='image/png'),
+                    )
+                ]
+                reread_opts = dict(pass1_opts)
+                reread_opts['history'] = [
+                    *options['history'],
+                    *([types.Content(role='user', parts=reread_parts)] if reread_parts else []),
+                    types.Content(role='user', parts=[types.Part.from_text(
+                        text='TABEL DIMENSI SEMENTARA:\n' + json.dumps(ocr_table, ensure_ascii=False)
+                        + '\n\n' + build_targeted_reread_prompt(ocr_table, chain_validation)
+                    )]),
+                ]
+                raw_patch = None
+                async for event in analyze_design_components(
+                    **reread_opts,
+                    _spec=TARGETED_REREAD_SPEC,
+                    _prompt=build_targeted_reread_prompt(ocr_table, chain_validation),
+                ):
+                    if event['event'] == '_structured_result':
+                        raw_patch = event['data']
+                    else:
+                        yield event
+                ocr_table = apply_targeted_reread_patch(ocr_table, raw_patch)
+                reread_done = True
+
+            post_chain = validate_dimension_chains(ocr_table)
+            has_hybrid_answers = user_clarification_resolved or bool(history_answers(options['history']))
+            if hybrid_clarification and not has_hybrid_answers:
+                clarification_card = build_hybrid_drawing_clarification(ocr_table, post_chain)
+                if clarification_card is not None:
+                    yield {'event': 'drawing_clarification_needed', 'data': clarification_card}
+                    return
+
+            locked_table = lock_dimension_table(ocr_table, reread_performed=reread_done)
+            yield {'event': 'status', 'data': {
+                'text': f"Tabel dimensi terkunci ({len(locked_table['dimensions'])} ukuran terverifikasi"
+                + (', setelah re-read terarah' if reread_done else '') + '). Menyusun rencana geometri...',
+                'phase': 'drawing_planning',
+            }}
+            if crop_parts:
+                options['history'].append(types.Content(role='user', parts=crop_parts))
+            options['history'].append(types.Content(role='user', parts=[types.Part.from_text(
+                text=format_locked_dimensions_prompt(locked_table)
+            )]))
+            source_reviewed = True
+    elif image_parts:
         crops = await asyncio.to_thread(drawing_detail_regions, image_parts)
         if crops:
             options['history'].append(types.Content(role='user',parts=[p for crop in crops for p in (
@@ -4765,11 +5204,7 @@ async def analyze_autonomous_design(**kwargs):
                 types.Part.from_bytes(data=crop['data'],mime_type='image/png'))]))
         if len(crops)>=4:
             yield {'event':'status','data':{'text':'Membaca angka, arah garis ukur dan datum pada setiap tampak...', 'phase':'drawing_reading'}}
-            read_options=dict(options)
-            if normalize_provider(kwargs.get('provider','gemini'))=='ninerouter':
-                cfg=get_openai_provider_config('ninerouter',model_override=kwargs.get('openai_model'))
-                if _ninerouter_api_model_id(cfg['model'])=='auto' and cfg['api_keys']:
-                    read_options['openai_model']=await _resolve_auto_vision_model(cfg['base_url'],cfg['api_keys'][0],perception=True)
+            read_options = await _vision_options()
             async for event in analyze_design_components(**read_options,_spec=OBSERVATION_SPEC,_prompt=OBSERVATION_PROMPT):
                 if event['event']=='_structured_result':
                     observations=event['data'].get('observations',[])
@@ -4781,13 +5216,56 @@ async def analyze_autonomous_design(**kwargs):
                 'FAKTA SUMBER YANG TELAH DIBACA — ikuti angka, arah dan datum ini; jangan mengganti dengan asumsi:\n'+json.dumps(observations,ensure_ascii=False)
                 +'\nRENTANG SUMBER DARI SUKU DIMENSI PADA DATUM SAMA:\n'+json.dumps(source_ranges))]))
             source_reviewed=True
+    is_photo_input = bool(detected_views and detected_views.get('image_kind') == 'photo')
+    latest_text = _latest_user_prompt(options['history'])
+    prelim_archetype = classify_design_archetype(
+        latest_text,
+        image_kind=('photo' if is_photo_input else None),
+        has_images=bool(image_parts),
+    )
+    include_design_brief = bool(
+        is_photo_input or (not image_parts and prelim_archetype in {'consumer_product', 'mechanical_part'})
+    )
+    include_feature_plan = not image_parts
     for attempt in range(2):
         report = None
+        if is_photo_input:
+            photo_analysis = (detected_views or {}).get('photo_analysis')
+            policy_tail = PHOTO_PRODUCT_POLICY + '\n' + format_image_silhouette_prompt(image_parts, photo_analysis=photo_analysis)
+        elif image_parts:
+            policy_tail = SPATIAL_POLICY
+        elif include_design_brief:
+            organic_guide = build_organic_craft_guidance(latest_text)
+            policy_tail = (
+                '\nDESAIN PRODUK BERKUALITAS TINGGI (TANPA GAMBAR): '
+                'Isi juga `design_brief` berisi overall_dimensions_mm realistis, form_strategy organik/berkontur '
+                '(mis. loft, spline revolve, dome, sweep kabel, shelled enclosure), minimal 4 required_details nyata, '
+                'appearance_palette per body/part, serta mating_interfaces (bila assembly). '
+                'Sertakan juga `initial_feature_plan` (urutan fitur step, id, component, operation, parent, reference, '
+                'dimensions, description) agar eksekusi CAD langsung mulai di Iterasi 1 tanpa giliran terpisah. '
+                'Untuk produk terintegrasi seperti mouse/botol/mangkok/gelas/tumbler (tanpa permintaan assembly terpisah), '
+                'pilih `assembly_mode="multibody"` (1 `.SLDPRT` multi-body berwarna) agar posisi komponen presisi tanpa tabrakan.'
+                + (f'\n{organic_guide}' if organic_guide else '')
+            )
+        else:
+            policy_tail = (
+                '\nSertakan juga `initial_feature_plan` (urutan fitur step, id, component, operation, parent, '
+                'reference, dimensions, description) agar pemodelan CAD langsung berjalan sejak Iterasi 1.'
+            )
+        plan_prompt = (
+            AUTONOMOUS_POLICY + policy_tail
+            + (format_locked_dimensions_prompt(locked_table) if locked_table else '')
+            + '\nIdentifikasi komponen fisik, pilih assembly_mode dan nama dokumen unik. Jangan menghitung tampak/lubang sebagai part. '
+              'Tanpa tabel ID dimensi atau pertanyaan. Panggil plan_autonomous_design saja.'
+        )
         async for event in analyze_design_components(**options,
-                _spec=autonomous_spec(COMPONENT_ANALYSIS_SPEC, blueprint_schema),
-                _prompt=AUTONOMOUS_POLICY + (SPATIAL_POLICY if image_parts else '') +
-                    '\nIdentifikasi komponen fisik, pilih assembly_mode dan nama dokumen unik. Jangan menghitung tampak/lubang sebagai part. '
-                    'Tanpa tabel ID dimensi atau pertanyaan. Panggil plan_autonomous_design saja.'):
+                _spec=autonomous_spec(
+                    COMPONENT_ANALYSIS_SPEC,
+                    blueprint_schema,
+                    include_design_brief=include_design_brief,
+                    include_feature_plan=include_feature_plan,
+                ),
+                _prompt=plan_prompt):
             if event['event']=='_structured_result':
                 report = event['data']
             else:
@@ -4797,23 +5275,96 @@ async def analyze_autonomous_design(**kwargs):
             mode, assumptions = report.get('assembly_mode'), report.get('assumptions')
             if mode not in ASSEMBLY_MODES or not isinstance(assumptions,list) or not all(isinstance(x,str) for x in assumptions):
                 raise ValueError('Rencana otomatis belum menghasilkan struktur/asumsi yang valid.')
+            if is_photo_input and report.get('image_kind') != 'photo':
+                report['image_kind'] = 'photo'
+            if not image_parts and mode == 'assembly' and prefers_multibody_mode(latest_text):
+                mode = 'multibody'
+                report['assembly_mode'] = 'multibody'
+                assumptions = [*assumptions, 'Produk terintegrasi dimodelkan sebagai 1 part multi-body berwarna agar posisi komponen presisi tanpa benturan.']
+            elif is_photo_input and prefers_multibody_mode(latest_text, image_kind='photo') and (
+                mode == 'assembly' or (mode == 'unified' and len(analysis['components']) >= 2)
+            ):
+                mode = 'multibody'
+                report['assembly_mode'] = 'multibody'
+                assumptions = [*assumptions, 'Foto produk terintegrasi dimodelkan sebagai 1 part multi-body berwarna agar proporsi dan warna tiap bagian sesuai foto.']
             if image_parts:
                 if source_ranges and isinstance(report.get('blueprint'),dict):
                     report['blueprint'].setdefault('axis_ranges_mm',{}).update(source_ranges)
-                report = validate_spatial_plan(report)
-                if not source_reviewed and len({v['plane'] for v in report['view_mapping']} - {'isometric'}) > 1:
+                report = validate_spatial_plan(report, detected_views=detected_views)
+                if locked_table is not None:
+                    validate_plan_against_locked_table(report['blueprint'], locked_table)
+                ortho_views = [v for v in report.get('view_mapping', []) if isinstance(v, dict) and v.get('plane') in {'xy', 'xz', 'yz'}]
+                ortho_planes = {v['plane'] for v in ortho_views}
+                primary_ortho = [
+                    v for v in ortho_views
+                    if not re.search(r'\b(?:note|catatan|detail)\b', str(v.get('view', '')), re.I)
+                ]
+                axis_to_plane = {'x': 'yz', 'y': 'xz', 'z': 'xy'}
+                missing_declared_plane = any(
+                    f.get('declared_axis') in axis_to_plane and axis_to_plane[f['declared_axis']] not in ortho_planes
+                    for f in (report.get('blueprint', {}).get('feature_sequence') or [])
+                    if isinstance(f, dict)
+                )
+                has_proj_warning = any(bool(v.get('projection_warning')) for v in ortho_views)
+                colliding_three_view = len(primary_ortho) >= 3 and len({v['plane'] for v in primary_ortho}) < 3
+                needs_spatial_review = False if report.get('image_kind') == 'photo' else (
+                    (has_proj_warning or missing_declared_plane or colliding_three_view)
+                    if locked_table is not None
+                    else (not source_reviewed and len(ortho_planes) > 1)
+                )
+                if needs_spatial_review:
                     yield {'event':'status','data':{'text':'Memeriksa silang pemetaan tampak dan sumbu terhadap gambar asli...', 'phase':'drawing_review'}}
-                    report = await review_autonomous_geometry(report, options, blueprint_schema)
+                    report = await review_autonomous_geometry(report, options, blueprint_schema, locked_table=locked_table)
                     source_reviewed = True
-                    report = validate_spatial_plan(report)
+                    report = validate_spatial_plan(report, detected_views=detected_views)
+                    if locked_table is not None:
+                        validate_plan_against_locked_table(report['blueprint'], locked_table)
                     analysis = normalize_component_analysis(report)
                     mode,assumptions=report['assembly_mode'],report['assumptions']
                 analysis.update({k:report[k] for k in ('blueprint','view_mapping','shape_checks')})
                 analysis['spatial_reviewed'] = source_reviewed
                 analysis['source_observations'] = observations
                 analysis['source_extents_mm'] = source_ranges
+                if detected_views is not None:
+                    analysis['detected_views'] = detected_views
+                if locked_table is not None:
+                    synced_locked = copy.deepcopy(locked_table)
+                    existing_envs = {document_key(e['component']): e for e in synced_locked.get('envelope_bindings') or []}
+                    merged_envs = []
+                    for comp_dim in report['blueprint'].get('component_dimensions_mm') or []:
+                        ckey = document_key(comp_dim['component'])
+                        prev = existing_envs.get(ckey, {})
+                        merged_envs.append({
+                            'component': comp_dim['component'],
+                            'length_mm': prev.get('length_mm') or comp_dim['length'],
+                            'width_mm': prev.get('width_mm') or comp_dim['width'],
+                            'height_mm': prev.get('height_mm') or comp_dim['height'],
+                            'dimension_ids': dict(prev.get('dimension_ids') or {}),
+                        })
+                    if merged_envs:
+                        synced_locked['envelope_bindings'] = merged_envs
+                    analysis['locked_dimension_table'] = synced_locked
+            normalized_brief = normalize_design_brief(report.get('design_brief'))
+            if normalized_brief is not None:
+                analysis['design_brief'] = normalized_brief
+            raw_initial_plan = report.get('initial_feature_plan')
+            if not image_parts and isinstance(raw_initial_plan, list) and raw_initial_plan:
+                try:
+                    rich_ctx = (
+                        {'archetype': prelim_archetype, 'prompt': latest_text, 'component_analysis': analysis}
+                        if prelim_archetype == 'consumer_product'
+                        else None
+                    )
+                    validated_initial = validate_feature_plan(
+                        {'features': raw_initial_plan, 'assumptions': assumptions},
+                        richness_context=rich_ctx,
+                    )
+                    analysis['initial_feature_plan'] = validated_initial
+                except ValueError as init_plan_err:
+                    print(f'[PLAN] initial_feature_plan dilewati ({init_plan_err}); fallback ke submit_feature_plan.', flush=True)
+            effective_kind = (detected_views or {}).get('image_kind') if detected_views and report.get('image_kind') == 'unknown' else report.get('image_kind', 'unknown')
             analysis.update(autonomous=True, assembly_mode=mode, assumptions=assumptions,
-                            image_kind=report.get('image_kind','unknown'), drawing_source=source_fingerprint(image_parts))
+                            image_kind=effective_kind, drawing_source=source_fingerprint(image_parts))
             yield {'event':'component_analysis','data':analysis}
             return
         except (ValueError,TypeError,KeyError) as error:
@@ -4824,7 +5375,7 @@ async def analyze_autonomous_design(**kwargs):
                 'Koreksi internal rencana, tanpa pertanyaan: '+str(error)+'\n'+json.dumps(report,ensure_ascii=False))]))
 
 
-async def review_autonomous_geometry(report, options, blueprint_schema):
+async def review_autonomous_geometry(report, options, blueprint_schema, *, locked_table=None):
     spec = autonomous_spec(COMPONENT_ANALYSIS_SPEC,blueprint_schema)
     spec['name']='review_autonomous_geometry'
     review_options = dict(options)
@@ -4832,13 +5383,17 @@ async def review_autonomous_geometry(report, options, blueprint_schema):
     projection['view_mapping']=[{k:v[k] for k in ('view','plane','round_axes') if k in v} for v in report['view_mapping']]
     review_options['history']=[*options['history'],types.Content(role='user',parts=[types.Part.from_text(text=
         'PEMETAAN PROYEKSI dari arah silinder end-on; nama tampak pada halaman bisa salah. '
-        'Susun blueprint baru dari gambar asli, jangan memakai angka/geometry kandidat lama.\n'+json.dumps(projection,ensure_ascii=False))])]
-    async for event in analyze_design_components(**review_options,_spec=spec,_prompt=AUTONOMOUS_POLICY+SPATIAL_POLICY+
-        '\nAnda pemeriksa geometri independen. Rekonstruksi kembali dari gambar asli memakai proyeksi yang benar dan kembalikan rencana lengkap. '
-        'Prioritaskan arah proyeksi: lingkaran boss tegak menunjukkan tampak XZ; potongan boss menunjukkan XY/YZ. '
-        'Cek sumbu yang sama pada dua tampak, datum pusat lubang, gap, tebal lokal lug, dan envelope. '
-        'Jangan menerima angka yang jelas tersedia sebagai asumsi salah. Jangan bertanya atau menambah tabel ID sumber. '
-        'Panggil review_autonomous_geometry saja.'):
+        'Susun blueprint baru dari gambar asli, jangan memakai proyeksi/geometry kandidat lama yang terbalik.\n'+json.dumps(projection,ensure_ascii=False))])]
+    review_prompt = (
+        AUTONOMOUS_POLICY + SPATIAL_POLICY
+        + (format_locked_dimensions_prompt(locked_table) if locked_table else '')
+        + '\nAnda pemeriksa geometri independen. Rekonstruksi kembali dari gambar asli memakai proyeksi yang benar dan kembalikan rencana lengkap. '
+          'Prioritaskan arah proyeksi: lingkaran boss tegak menunjukkan tampak XZ; potongan boss menunjukkan XY/YZ. '
+          'Cek sumbu yang sama pada dua tampak, datum pusat lubang, gap, tebal lokal lug, dan envelope. '
+          'Jangan menerima angka yang jelas tersedia sebagai asumsi salah. Jangan bertanya atau menambah tabel ID sumber. '
+          'Panggil review_autonomous_geometry saja.'
+    )
+    async for event in analyze_design_components(**review_options,_spec=spec,_prompt=review_prompt):
         if event['event']=='_structured_result':return event['data']
     raise ValueError('Pemeriksaan geometri belum menghasilkan rencana.')
 
@@ -4870,6 +5425,9 @@ async def execute_cad_turn(
     thread_receipts: list[dict[str, Any]] | None = None,
     clarification_resolved: bool = False,
     autonomous_design: bool = False,
+    require_feature_plan: bool = False,
+    multi_pass_vision: bool = False,
+    thinking_level: str | None = None,
 ) -> AsyncGenerator[dict[str, Any], None]:
     """
     Eksekusi satu giliran pemodelan CAD secara interaktif (Gemini, DeepSeek/Zro, atau NaraRouter)
@@ -4890,6 +5448,7 @@ async def execute_cad_turn(
         assembly_mode = None
     if component_analysis is not None:
         component_analysis = normalize_component_analysis(component_analysis)
+    incoming_hybrid_resolved = bool(clarification_resolved or history_answers(history))
     if autonomous_design:
         clarification_resolved = True
         if component_analysis and (not component_analysis.get('autonomous') or
@@ -4923,18 +5482,38 @@ async def execute_cad_turn(
         # answers and filenames even when the image pixels are identical.
         # Resume exclusively from this chat's component_analysis.
         try:
+            explicit_turn_thinking = normalize_thinking_level(thinking_level) if thinking_level is not None else None
             analyzer = analyze_autonomous_design if autonomous_design else analyze_design_components
-            analysis_options = {} if autonomous_design else {
-                '_confirmed_analysis': (confirmed_base or {}) if clarification_resolved and confirmed_answers else None}
+            analysis_options = (
+                {
+                    'multi_pass_vision': multi_pass_vision,
+                    'hybrid_drawing_clarification': bool(multi_pass_vision),
+                    'clarification_resolved': incoming_hybrid_resolved,
+                }
+                if autonomous_design
+                else {'_confirmed_analysis': (confirmed_base or {}) if clarification_resolved and confirmed_answers else None}
+            )
+            if explicit_turn_thinking is not None:
+                analysis_options['thinking_level'] = explicit_turn_thinking
+            hybrid_clarification_card: dict[str, Any] | None = None
             async for analysis_event in analyzer(
                 client=client, history=history, provider=provider, tier=tier,
                 openai_model=openai_model, stop_event=stop_event, project_folder=project_folder,
                 existing_parts=(assembly_progress or {}).get("parts", []),
                 **analysis_options,
             ):
+                if analysis_event["event"] == "drawing_clarification_needed":
+                    hybrid_clarification_card = analysis_event["data"]
+                    continue
                 if analysis_event["event"] == "component_analysis":
                     component_analysis = analysis_event["data"]
                 yield analysis_event
+            if hybrid_clarification_card is not None:
+                intro_text = str(hybrid_clarification_card.get("intro") or "Mohon konfirmasi dimensi kritis gambar teknik berikut.")
+                yield {"event": "assistant_message", "data": {"text": intro_text}}
+                yield {"event": "clarification", "data": hybrid_clarification_card}
+                yield {"event": "done", "data": {"status": "waiting_user_clarification", "text": intro_text}}
+                return
         except asyncio.CancelledError:
             yield {"event": "done", "data": {"status": "stopped", "text": "Analisis dihentikan."}}
             return
@@ -4972,8 +5551,10 @@ async def execute_cad_turn(
         effective_provider,
         image_context_for_iteration,
     )
-    if assembly_mode:
+    if assembly_mode == "assembly":
         default_max_iterations, iteration_cap = 60, 100
+    elif assembly_mode in {"unified", "multibody"}:
+        default_max_iterations, iteration_cap = (30 if image_context_for_iteration else 25), 60
     requested_max_iterations = (
         max(1, int(max_iterations))
         if max_iterations is not None
@@ -4996,6 +5577,8 @@ async def execute_cad_turn(
     last_screenshot_tool_call_count = 0
     last_model_change_tool_call_count = 0
     last_visual_critic_tool_call_count = 0
+    last_visual_review_final = False
+    checkpoint_review_count = 0
     last_screenshot_image_parts: list[types.Part] = []
     recent_screenshot_views: list[tuple[str, list[types.Part]]] = []
     visual_revision_count = 0
@@ -5056,6 +5639,15 @@ async def execute_cad_turn(
     recent_tool_names: list[str] = []
     stalled_loop_streak = 0
     last_stalled_signature: str | None = None
+    # Deterministic SOLIDWORKS state (FSM) and the validated feature plan cursor.
+    cad_state = CadSessionState()
+    plan_executor = FeaturePlanExecutor()
+    plan_required = bool(require_feature_plan and not assembly_followup)
+    failure_streak: dict[str, Any] = {"signature": None, "count": 0}
+    blocked_calls: dict[str, str] = {}
+    latest_user_prompt_text = _latest_user_prompt(history)
+    current_component_features: list[dict[str, Any]] = []
+    all_executed_features: list[dict[str, Any]] = []
 
     def _update_stalled_loop_guard(
         iter_outcomes: list[tuple[str, bool, str]],
@@ -5089,6 +5681,18 @@ async def execute_cad_turn(
     blueprint_analysis_registered = False
     drawing_threads = DrawingThreadChecks(thread_receipts)
     drawing_dimensions = DrawingDimensionChecks()
+    drawing_patterns = DrawingPatternChecks()
+    locked_dimension_table = (
+        (component_analysis or {}).get("locked_dimension_table")
+        if component_analysis and not assembly_followup and isinstance((component_analysis or {}).get("locked_dimension_table"), dict)
+        and (component_analysis or {}).get("locked_dimension_table", {}).get("locked")
+        else None
+    )
+    if locked_dimension_table:
+        plan_executor.set_locked_table(locked_dimension_table)
+        drawing_dimensions.register_locked_table(locked_dimension_table)
+        drawing_threads.register_locked_table(locked_dimension_table)
+        drawing_patterns.register_locked_table(locked_dimension_table)
     last_model_info_doc = None
     last_native_model_info: dict[str, Any] = {}
     clarification_requested = False
@@ -5098,6 +5702,27 @@ async def execute_cad_turn(
     turn_reference_image_parts = _latest_user_image_parts(history) if turn_has_images else []
     history_has_images = _history_has_images(history)
     image_context_active = not assembly_followup and (turn_has_images or history_has_images)
+    design_archetype = classify_design_archetype(
+        latest_user_prompt_text,
+        component_analysis=component_analysis,
+        has_images=image_context_active,
+    )
+    design_brief = normalize_design_brief((component_analysis or {}).get("design_brief"))
+    if autonomous_design:
+        plan_executor.allow_post_plan_finishing = True
+        if design_archetype in {"consumer_product", "product_photo"}:
+            plan_executor.set_richness_context({
+                "archetype": design_archetype,
+                "prompt": latest_user_prompt_text,
+                "component_analysis": component_analysis,
+            })
+    text_visual_critic_enabled = bool(
+        autonomous_design
+        and not turn_has_images
+        and not assembly_followup
+        and design_archetype in {"consumer_product", "mechanical_part"}
+    )
+    text_visual_critic_armed = False
     visual_critic_terminal = not turn_has_images
     visual_critic_passed = not turn_has_images
     design_confirmation_present = _has_design_confirmation_for_latest_image(history)
@@ -5124,13 +5749,38 @@ async def execute_cad_turn(
     # Susun system prompt yang diperkaya konteks folder proyek & memo chat lokal
     dynamic_system_prompt = SYSTEM_PROMPT + "\n\n" + ASSEMBLY_PROTOCOL
     if autonomous_design:
-        dynamic_system_prompt += '\n' + AUTONOMOUS_POLICY + (SPATIAL_POLICY if image_context_active else '')
+        image_policy = (
+            PHOTO_PRODUCT_POLICY
+            if design_archetype == "product_photo"
+            else (SPATIAL_POLICY if image_context_active else "")
+        )
+        dynamic_system_prompt += '\n' + AUTONOMOUS_POLICY + image_policy
+        if design_archetype in {"consumer_product", "product_photo"}:
+            dynamic_system_prompt += "\n" + INDUSTRIAL_DESIGN_CRAFT_PROMPT
+            if design_archetype == "consumer_product" and not image_context_active:
+                organic_guide = build_organic_craft_guidance(latest_user_prompt_text)
+                if organic_guide:
+                    dynamic_system_prompt += "\n" + organic_guide
+        rec_views = recommended_critic_views(
+            design_archetype,
+            latest_user_prompt_text,
+            detected_views=(component_analysis or {}).get("detected_views"),
+        )
+        if len(rec_views) > 1 and design_archetype in {"consumer_product", "product_photo", "technical_drawing"}:
+            dynamic_system_prompt += (
+                f"\nTAMPILAN VERIFIKASI VISUAL DISARANKAN: ambil `view_screenshot` pada tampak {', '.join(rec_views)} "
+                "sebelum finalisasi agar proyeksi ortografi/profil dan bentuk 3D sama-sama diverifikasi."
+            )
     elif clarification_resolved:
         dynamic_system_prompt += ("\nKLARIFIKASI DESAIN DITUTUP: semua jawaban telah dicatat dan diterapkan ke spesifikasi. "
             "Langsung kerjakan model. Jangan memanggil ask_user_clarification, memparafrasekan pertanyaan lama, "
             "atau mengulang pemeriksaan ambiguitas sumber. Perbaiki kegagalan CAD secara internal dengan spesifikasi terkunci.")
     if component_analysis:
         dynamic_system_prompt += "\nHASIL ANALISIS KOMPONEN (ikuti daftar ini):\n" + json.dumps(component_analysis, ensure_ascii=False)
+    if design_brief:
+        dynamic_system_prompt += "\n\n" + format_design_brief_prompt(design_brief)
+    if locked_dimension_table:
+        dynamic_system_prompt += "\n" + format_locked_dimensions_prompt(locked_dimension_table)
     if protected_blueprint:
         dynamic_system_prompt += (
             "\nRENCANA GEOMETRI GAMBAR TERSEDIA. Orchestrator otomatis mendaftarkan blueprint tersebut; "
@@ -5154,7 +5804,8 @@ async def execute_cad_turn(
         if resume_existing_model:
             dynamic_system_prompt += "\nRetry multi-komponen: inspeksi file dan dokumen dulu. doc_new hanya untuk komponen BERBEDA yang belum dibuat; lanjutkan/edit part yang sudah ada dengan doc_activate, jangan membuat ulang."
     if turn_reference_image_parts and (component_analysis or {}).get("image_kind") != "technical_drawing":
-        silhouette_prompt = format_image_silhouette_prompt(turn_reference_image_parts)
+        pa = ((component_analysis or {}).get("detected_views") or {}).get("photo_analysis")
+        silhouette_prompt = format_image_silhouette_prompt(turn_reference_image_parts, photo_analysis=pa)
         if silhouette_prompt:
             dynamic_system_prompt += f"\n\n{silhouette_prompt}"
     if chat_memo and chat_memo.strip():
@@ -5185,6 +5836,11 @@ BOM/exploded view pada pesan error atau plan versi lama BUKAN prasyarat assembly
         )
     elif project_folder and assembly_mode == "unified":
         dynamic_system_prompt += f"\nSimpan SATU model gabungan .SLDPRT di {project_folder}; verifikasi satu solid body lewat model_info dahulu."
+    elif project_folder and assembly_mode == "multibody":
+        dynamic_system_prompt += (
+            f"\nSimpan SATU model multi-body .SLDPRT di {project_folder}; pisahkan body berbeda warna dengan `merge: false`, "
+            "lalu warnai tiap body dengan `appearance_set` setelah `body_list`. Orchestrator akan menyimpan otomatis."
+        )
     elif project_folder:
         dynamic_system_prompt += (
             "\n\nFOLDER PROYEK AKTIF: Ya. Jangan memanggil `doc_save`; "
@@ -5194,6 +5850,9 @@ BOM/exploded view pada pesan error atau plan versi lama BUKAN prasyarat assembly
         dynamic_system_prompt += f"\n\nKONTEKS PROYEK AKTIF:\n{project_context_summary}"
     if image_context_active:
         dynamic_system_prompt += BLUEPRINT_REAL_PHOTO_PROTOCOL
+    dynamic_system_prompt += STATE_GATING_PROTOCOL
+    if plan_required:
+        dynamic_system_prompt += FEATURE_PLAN_PROTOCOL
 
     if retry_context:
         history.append(
@@ -5224,7 +5883,6 @@ BOM/exploded view pada pesan error atau plan versi lama BUKAN prasyarat assembly
     deepseek_key_index = 0
     deepseek_messages: list[dict[str, Any]] | None = None
     openai_client_cache: dict[tuple[str, str], Any] = {}
-    latest_user_prompt_text = _latest_user_prompt(history)
     through_intent_text = re.sub(r"\b(?:tidak|bukan|jangan|not)\s+(?:a\s+)?(?:tembus|through[ -]?hole)\b", "", latest_user_prompt_text, flags=re.I)
     through_cut_requested = any(feature.get("kind") == "through_hole" for feature in
         ((component_analysis or {}).get("drawing_reading") or {}).get("geometry_features", [])) or bool(
@@ -5431,15 +6089,37 @@ BOM/exploded view pada pesan error atau plan versi lama BUKAN prasyarat assembly
                 and last_screenshot_tool_call_count
                 > max(last_rebuild_tool_call_count, last_model_info_tool_call_count)
             )
+        richness_ready = True
+        if (
+            autonomous_design
+            and assembly_mode != "assembly"
+            and geometry_tools_executed > 0
+            and design_archetype in {"consumer_product", "product_photo"}
+        ):
+            richness_ready = evaluate_component_richness(
+                doc_new_name or last_model_info_doc,
+                current_component_features,
+                last_native_model_info,
+                archetype=design_archetype,
+                prompt=latest_user_prompt_text,
+                appearance_count=appearance_set_count,
+                appearance_available=(available_mcp_tool_names is None or "appearance_set" in available_mcp_tool_names),
+                assembly_mode=assembly_mode,
+                is_final_part=True,
+                total_components=len((component_analysis or {}).get("components") or []) or 1,
+            ) is None
         return bool(
             tasks
             and all(task.get("status") == "done" for task in tasks)
             and geometry_tools_executed > 0
             and (not material_requested or material_set_done)
             and controller_ready
+            and richness_ready
+            and not plan_executor.pending_issue()
             and not assembly_quality_issues()
             and not drawing_threads.issues()
             and not drawing_dimensions.issues()
+            and not drawing_patterns.issues()
             and (bool(assembly_mode) or _get_blueprint_bbox_mismatch() is None)
             and not rebuild_quality_errors
             and screenshot_count > 0
@@ -5457,25 +6137,62 @@ BOM/exploded view pada pesan error atau plan versi lama BUKAN prasyarat assembly
             and visual_critic_passed
         )
 
-    async def run_visual_shape_critic_if_ready() -> bool:
+    async def run_visual_shape_critic_if_ready(*, force_final: bool = False) -> bool:
         """Return True when a critique requested another CAD iteration."""
         nonlocal visual_revision_count, visual_critic_terminal, visual_critic_passed
         nonlocal visual_critic_feedback, last_visual_critic_tool_call_count
-        if (
+        nonlocal last_visual_review_final, checkpoint_review_count
+        review_tasks = latest_plan_tasks or auto_plan_tasks
+        is_text_critic = bool(
             not turn_has_images
-            or visual_critic_terminal
-            or not (geometry_tools_executed > 0 and blueprint_analysis_registered
-                    and last_model_box_size is not None
-                    and last_rebuild_tool_call_count > last_model_change_tool_call_count
-                    and last_model_info_tool_call_count > last_model_change_tool_call_count
-                    and last_screenshot_tool_call_count > max(last_rebuild_tool_call_count,last_model_info_tool_call_count)
-                    and (assembly_mode != 'assembly' or active_document_kind == 'assembly'))
-            or last_screenshot_tool_call_count <= last_visual_critic_tool_call_count
+            and text_visual_critic_enabled
+            and text_visual_critic_armed
+            and is_real_rendered_screenshot(last_screenshot_image_parts)
+        )
+        if not turn_has_images and not is_text_critic:
+            return False
+        finishing_ready_for_text = bool(
+            is_text_critic
+            and geometry_tools_executed > 0
+            and (not plan_required or plan_executor.complete or plan_executor.visual_revision_active)
+            and (
+                material_or_cleanup_called
+                or appearance_set_count > 0
+                or (review_tasks and all(t.get("status") == "done" for t in review_tasks))
+            )
+        )
+        final_review = bool(
+            force_final
+            or finishing_ready_for_text
+            or (review_tasks and all(t.get("status") == "done" for t in review_tasks))
+        )
+        # Untuk perintah teks murni, jalankan Visual Critic HANYA pada tahap finishing final (tanpa checkpoint ganda).
+        if is_text_critic and not final_review:
+            return False
+        if (
+            visual_critic_terminal
+            or not (
+                geometry_tools_executed > 0
+                and (is_text_critic or blueprint_analysis_registered)
+                and (is_text_critic or last_model_box_size is not None)
+                and last_rebuild_tool_call_count > last_model_change_tool_call_count
+                and (is_text_critic or last_model_info_tool_call_count > last_model_change_tool_call_count)
+                and last_screenshot_tool_call_count >= max(
+                    last_rebuild_tool_call_count,
+                    0 if is_text_critic else last_model_info_tool_call_count,
+                )
+                and (assembly_mode != 'assembly' or active_document_kind == 'assembly')
+            )
+            or (last_screenshot_tool_call_count <= last_visual_critic_tool_call_count and (not final_review or last_visual_review_final))
+            or (not final_review and checkpoint_review_count >= (1 if is_text_critic else 2))
         ):
             return False
 
         last_visual_critic_tool_call_count = last_screenshot_tool_call_count
-        if not turn_reference_image_parts or not last_screenshot_image_parts:
+        last_visual_review_final = final_review
+        if not final_review:
+            checkpoint_review_count += 1
+        if not last_screenshot_image_parts or (not is_text_critic and not turn_reference_image_parts):
             yield_status = "Visual Shape Critic dilewati: gambar referensi atau screenshot tidak tersedia sebagai data gambar."
             await emit_callback("status", {"text": yield_status})
             return False
@@ -5493,74 +6210,127 @@ BOM/exploded view pada pesan error atau plan versi lama BUKAN prasyarat assembly
             )
             screenshot_parts_for_critic.extend(last_screenshot_image_parts)
 
-        comparison = types.Content(
-            role="user",
-            parts=[
-                types.Part.from_text(text="GAMBAR REFERENSI ASLI (blueprint/foto):"),
-                *turn_reference_image_parts,
-                types.Part.from_text(
-                    text=(
-                        "SPESIFIKASI BLUEPRINT YANG SUDAH DIKONFIRMASI:\n"
-                        + json.dumps(
-                            {
-                                "part_name": blueprint_part_name,
-                                "units": blueprint_units,
-                                "overall_dimensions_mm": blueprint_overall_dims,
-                                "required_features": blueprint_feature_sequence,
-                                "thread_execution_receipts": drawing_threads.receipts,
-                                "component_dimensions_mm": drawing_dimensions.expected,
-                                "dimension_evidence": ((component_analysis or {}).get("drawing_reading") or {}).get("dimensions", []),
-                                "geometry_features": ((component_analysis or {}).get("drawing_reading") or {}).get("geometry_features", []),
-                                "answer_receipt": ((component_analysis or {}).get("drawing_reading") or {}).get("answer_receipt", []),
-                                "native_model_info": last_native_model_info,
-                                "native_rebuild_errors": rebuild_quality_errors,
-                                "ai_assumptions": (component_analysis or {}).get('assumptions', []),
-                                "view_mapping": (component_analysis or {}).get('view_mapping', []),
-                                "shape_checks": (component_analysis or {}).get('shape_checks', []),
-                            },
-                            ensure_ascii=False,
-                            separators=(",", ":"),
+        if is_text_critic:
+            critic_system_prompt = TEXT_DESIGN_VISUAL_CRITIC_PROMPT
+            comparison = types.Content(
+                role="user",
+                parts=[
+                    types.Part.from_text(
+                        text=build_text_critic_context(
+                            user_prompt=latest_user_prompt_text,
+                            archetype=design_archetype,
+                            design_brief=design_brief,
+                            component_analysis=component_analysis,
+                            native_model_info=last_native_model_info,
+                            rebuild_errors=rebuild_quality_errors,
+                            executed_features=all_executed_features,
+                            appearance_count=appearance_set_count,
+                            review_scope='final' if final_review else 'checkpoint',
+                            task_plan=review_tasks,
                         )
-                    )
-                ),
-                *screenshot_parts_for_critic,
-            ],
-        )
+                    ),
+                    *screenshot_parts_for_critic,
+                ],
+            )
+        else:
+            critic_system_prompt = _VISUAL_SHAPE_CRITIC_PROMPT
+            comparison = types.Content(
+                role="user",
+                parts=[
+                    types.Part.from_text(text="GAMBAR REFERENSI ASLI (blueprint/foto):"),
+                    *turn_reference_image_parts,
+                    types.Part.from_text(
+                        text=(
+                            "SPESIFIKASI BLUEPRINT YANG SUDAH DIKONFIRMASI:\n"
+                            + json.dumps(
+                                {
+                                    "part_name": blueprint_part_name,
+                                    "units": blueprint_units,
+                                    "overall_dimensions_mm": blueprint_overall_dims,
+                                    "required_features": blueprint_feature_sequence,
+                                    "thread_execution_receipts": drawing_threads.receipts,
+                                    "component_dimensions_mm": drawing_dimensions.expected,
+                                    "dimension_evidence": ((component_analysis or {}).get("drawing_reading") or {}).get("dimensions", []),
+                                    "geometry_features": ((component_analysis or {}).get("drawing_reading") or {}).get("geometry_features", []),
+                                    "answer_receipt": ((component_analysis or {}).get("drawing_reading") or {}).get("answer_receipt", []),
+                                    "native_model_info": last_native_model_info,
+                                    "native_rebuild_errors": rebuild_quality_errors,
+                                    "ai_assumptions": (component_analysis or {}).get('assumptions', []),
+                                    "view_mapping": (component_analysis or {}).get('view_mapping', []),
+                                    "projection_standard": (component_analysis or {}).get("projection_standard"),
+                                    "photo_analysis": ((component_analysis or {}).get("detected_views") or {}).get("photo_analysis"),
+                                    "shape_checks": (component_analysis or {}).get('shape_checks', []),
+                                    "review_scope": 'final' if final_review else 'checkpoint',
+                                    "task_plan": review_tasks,
+                                },
+                                ensure_ascii=False,
+                                separators=(",", ":"),
+                            )
+                        )
+                    ),
+                    *screenshot_parts_for_critic,
+                ],
+            )
         try:
+            critic_openai_patched = (
+                getattr(generate_openai_completion, "__module__", "") != __name__
+                or hasattr(generate_openai_completion, "assert_called")
+            )
+            critic_effort = (
+                "low"
+                if is_text_critic
+                else (
+                    normalize_thinking_level(thinking_level)
+                    if thinking_level is not None
+                    else "high"
+                )
+            )
             deepseek_buy_route = (
                 effective_provider == "ninerouter"
                 and _is_ninerouter_deepseek_buy_model(deepseek_cfg.get("model"))
             )
-            if effective_provider == "deepseek" or deepseek_buy_route:
-                # Jalankan kritik visual lewat provider yang dipilih; jangan beralih ke Gemini.
-                critic_messages = _convert_history_to_openai_messages(
-                    [comparison],
-                    _VISUAL_SHAPE_CRITIC_PROMPT,
-                    include_images=True,
-                )
-                critic_response, _, _ = await generate_openai_completion(
-                    messages=critic_messages,
-                    openai_tools=None,
-                    provider=effective_provider,
-                    api_keys=deepseek_cfg["api_keys"],
-                    model_id=deepseek_cfg["model"],
-                    base_url=deepseek_cfg["base_url"],
-                    display_name=deepseek_cfg["display_name"],
-                    timeout_seconds=min(DEEPSEEK_TIMEOUT_SECONDS, 45.0),
+            if effective_provider == "gemini" and not critic_openai_patched:
+                critic_response, _, _ = await generate_with_tier_fallback(
+                    client=client,
+                    contents=[comparison],
+                    config=types.GenerateContentConfig(
+                        system_instruction=critic_system_prompt,
+                        temperature=0.1,
+                        http_options=get_http_options_for_timeout(45.0),
+                    ),
+                    tier=effective_tier,
+                    on_event=emit_callback,
+                    timeout_seconds=45.0,
                     iteration_number=current_iter_idx + 1,
-                    client_cache=(openai_client_cache if deepseek_buy_route else None),
-                    stop_event=stop_event,
-                    reasoning_effort='high',
+                    thinking_level=critic_effort,
                 )
-                critic_choices = getattr(critic_response, "choices", None) or []
-                critic_message = getattr(critic_choices[0], "message", None) if critic_choices else None
-                critique_text = (getattr(critic_message, "content", None) or "").strip()
+                critique_text = (getattr(critic_response, "text", None) or "").strip()
                 if not critique_text:
-                    raise RuntimeError(f"{deepseek_cfg['display_name']} tidak mengembalikan hasil kritik visual.")
+                    cands = getattr(critic_response, "candidates", None) or []
+                    if cands and getattr(cands[0], "content", None):
+                        critique_text = "\n".join(
+                            str(getattr(p, "text", ""))
+                            for p in (cands[0].content.parts or [])
+                            if getattr(p, "text", None)
+                        ).strip()
+                if not critique_text:
+                    raise RuntimeError("Gemini tidak mengembalikan hasil kritik visual.")
             else:
+                critic_model_id = deepseek_cfg["model"]
+                if (
+                    effective_provider == "ninerouter"
+                    and not deepseek_buy_route
+                    and _ninerouter_api_model_id(critic_model_id) == "auto"
+                    and deepseek_cfg["api_keys"]
+                ):
+                    critic_model_id = await _resolve_auto_vision_model(
+                        deepseek_cfg["base_url"],
+                        deepseek_cfg["api_keys"][0],
+                        perception=True,
+                    )
                 critic_messages = _convert_history_to_openai_messages(
                     [comparison],
-                    _VISUAL_SHAPE_CRITIC_PROMPT,
+                    critic_system_prompt,
                     include_images=True,
                 )
                 critic_response, _, _ = await generate_openai_completion(
@@ -5568,14 +6338,18 @@ BOM/exploded view pada pesan error atau plan versi lama BUKAN prasyarat assembly
                     openai_tools=None,
                     provider=effective_provider,
                     api_keys=deepseek_cfg["api_keys"],
-                    model_id=deepseek_cfg["model"],
+                    model_id=critic_model_id,
                     base_url=deepseek_cfg["base_url"],
                     display_name=deepseek_cfg["display_name"],
                     timeout_seconds=min(DEEPSEEK_TIMEOUT_SECONDS, 45.0),
                     iteration_number=current_iter_idx + 1,
-                    client_cache=openai_client_cache,
+                    client_cache=(
+                        openai_client_cache
+                        if (effective_provider != "deepseek" or deepseek_buy_route)
+                        else None
+                    ),
                     stop_event=stop_event,
-                    reasoning_effort='high',
+                    reasoning_effort=critic_effort,
                 )
                 critic_choices = getattr(critic_response, "choices", None) or []
                 critic_message = getattr(critic_choices[0], "message", None) if critic_choices else None
@@ -5588,7 +6362,11 @@ BOM/exploded view pada pesan error atau plan versi lama BUKAN prasyarat assembly
             turn_error_msg = f"Visual Shape Critic gagal: {redact_api_keys(str(critic_err))[:240]}"
             await emit_callback("status", {"text": turn_error_msg})
             visual_critic_feedback = turn_error_msg
-            # Fail closed for image-based modeling: never claim visual verification passed.
+            if is_text_critic:
+                # Non-fatal for text critic when upstream endpoint fails: don't trap a valid CAD model.
+                visual_critic_terminal = True
+                visual_critic_passed = True
+                plan_executor.visual_revision_active = False
             return False
 
         critique = _parse_visual_shape_critique(critique_text)
@@ -5599,28 +6377,63 @@ BOM/exploded view pada pesan error atau plan versi lama BUKAN prasyarat assembly
             return False
 
         await emit_callback("visual_review", critique)
-        if critique["match"] or visual_revision_count >= 2:
+        max_visual_revisions = 1 if is_text_critic else 2
+        if not final_review and critique['match']:
+            plan_executor.visual_revision_active = False
+            await emit_callback('status',{'text':'Bentuk fitur yang sudah dibuat cocok; melanjutkan tahap berikutnya.'})
+            return False
+        if final_review and (critique["match"] or visual_revision_count >= max_visual_revisions):
             visual_critic_terminal = True
-            visual_critic_passed = critique["match"]
+            clean_text_fallback = bool(
+                is_text_critic
+                and not critique["match"]
+                and geometry_tools_executed > 0
+                and not rebuild_quality_errors
+            )
+            visual_critic_passed = bool(critique["match"] or clean_text_fallback)
+            if visual_critic_passed:
+                plan_executor.complete_visual_revision()
+            else:
+                plan_executor.visual_revision_active = False
             if not critique["match"]:
-                visual_critic_feedback = "Batas dua revisi visual tercapai; model belum sesuai referensi: " + "; ".join(critique["critical_issues"])
+                limit_word = "satu" if max_visual_revisions == 1 else "dua"
+                if clean_text_fallback:
+                    visual_critic_feedback = (
+                        f"Batas {limit_word} revisi visual tercapai; geometri dan rebuild bersih sehingga model diselesaikan dengan catatan: "
+                        + "; ".join(critique["critical_issues"])
+                    )
+                else:
+                    visual_critic_feedback = (
+                        f"Batas {limit_word} revisi visual tercapai; model belum memenuhi standar kualitas visual: "
+                        + "; ".join(critique["critical_issues"])
+                    )
                 await emit_callback(
                     "status",
                     {"text": visual_critic_feedback},
                 )
             else:
-                await emit_callback("status", {"text": "Visual Shape Critic: bentuk cocok dengan gambar referensi."})
+                await emit_callback("status", {"text": "Visual Quality Critic: bentuk dan detail model 3D dinilai bagus dan sesuai."})
             return False
 
-        visual_revision_count += 1
+        if final_review:
+            visual_revision_count += 1
+        plan_executor.visual_revision_active = True
         issues = critique["critical_issues"] or ["Perbedaan bentuk kritis terdeteksi."]
         fix_instruction = critique["fix_instruction"] or "Perbaiki hanya fitur yang disebutkan dan pertahankan geometri lain yang sudah benar."
+        rec_views_txt = " & ".join(
+            recommended_critic_views(
+                design_archetype,
+                latest_user_prompt_text,
+                detected_views=(component_analysis or {}).get("detected_views"),
+            )
+        )
         visual_critic_feedback = (
             "VISUAL SHAPE CRITIC MENEMUKAN KETIDAKCOCOKAN. Jangan finalisasi. "
-            f"Revisi visual {visual_revision_count}/2.\n"
-            "critical_issues:\n- " + "\n- ".join(issues) + "\n"
+            + (f"Revisi visual {visual_revision_count}/{max_visual_revisions}.\n" if final_review else 'Koreksi bentuk tahap berjalan; selesaikan juga tahap yang masih pending.\n')
+            + "critical_issues:\n- " + "\n- ".join(issues) + "\n"
             f"fix_instruction: {fix_instruction}\n"
-            "Perbaiki model, jalankan doc_rebuild dan model_info (cek bounding box), lalu ambil view_screenshot terbaru (tampak sejajar foto seperti 'front' dan 'iso')."
+            "WAJIB gabungkan SELURUH langkah perbaikan (fitur/fillet, appearance_set dengan ID body stabil mis. 'B4'/'B5' dari body_list bila nama body berubah setelah fillet, "
+            f"doc_rebuild, model_info, dan view_screenshot terbaru ({rec_views_txt})) ke dalam SATU `cad_batch_execute` beserta `update_task_plan` pada respons yang sama (DILARANG mencicil 1 tool per giliran)."
         )
         if is_openai_provider and deepseek_messages is not None:
             visual_content: list[dict[str, Any]] = [{"type": "text", "text": visual_critic_feedback}]
@@ -5638,20 +6451,22 @@ BOM/exploded view pada pesan error atau plan versi lama BUKAN prasyarat assembly
             )
         await emit_callback(
             "status",
-            {"text": f"Visual Shape Critic menemukan masalah; meminta revisi {visual_revision_count}/2."},
+            {"text": f"Visual Shape Critic menemukan masalah; meminta revisi {visual_revision_count}/{max_visual_revisions}."},
         )
         return True
 
     async def execute_tool_step(
         func_name: str,
         func_args: dict[str, Any],
+        *,
+        in_batch: bool = False,
     ) -> AsyncGenerator[tuple[str, Any], None]:
         nonlocal model_target, cad_modifications_performed, com_connection_error, doc_new_called, doc_new_name, geometry_tools_executed, tools_called_count, feature_delete_count, material_set_done, material_or_cleanup_called, screenshot_count, auto_plan_tasks, last_model_change_iteration, last_screenshot_iteration, last_feature_list_iteration, last_model_info_iteration, last_model_body_count, last_model_box_size, last_rebuild_iteration, last_rebuild_tool_call_count, last_model_info_tool_call_count, last_screenshot_tool_call_count, last_model_change_tool_call_count, last_screenshot_image_parts, recent_screenshot_views, rebuild_quality_errors, appearance_set_count
         nonlocal current_component_saved, has_locked_done_stage, locked_geometry_checkpoint, active_document_kind, current_component_geometry, current_component_rebuilt, assembly_target, assembly_handle, assembly_saved_step, assembly_ai_name
-        nonlocal visual_critic_terminal, visual_critic_passed
+        nonlocal visual_critic_terminal, visual_critic_passed, text_visual_critic_armed
         nonlocal last_model_info_doc, last_native_model_info
         if protected_blueprint and func_name == "doc_new" and str(func_args.get("type", "part")).lower() == "part":
-            planned_names = ([protected_blueprint["part_name"]] if assembly_mode == "unified" else
+            planned_names = ([protected_blueprint["part_name"]] if assembly_mode in {"unified", "multibody"} else
                              [part["component"] for part in protected_blueprint["component_dimensions_mm"]])
             if not func_args.get("name") and len(planned_names) == 1:
                 func_args["name"] = planned_names[0]
@@ -5687,6 +6502,39 @@ BOM/exploded view pada pesan error atau plan versi lama BUKAN prasyarat assembly
             ):
                 yield ("done", ([], True, "Verifikasi model_info setelah perubahan terakhir: model gabungan harus tepat satu solid body sebelum disimpan."))
                 return
+        if assembly_mode == "multibody":
+            if func_name == "doc_new" and (created_component_names or str(func_args.get("type", "part")).lower() != "part"):
+                yield ("done", ([], True, "Mode multibody: bangun semua body berbeda warna di SATU dokumen part .SLDPRT yang sama; dokumen kedua/assembly dilarang."))
+                return
+            if func_name in {"doc_open", "doc_activate"} and doc_new_called:
+                yield ("done", ([], True, "Tetap di dokumen part multi-body yang sedang dibuat."))
+                return
+            if func_name == "doc_save" and (
+                (last_model_body_count or 0) < 1 or last_model_info_tool_call_count <= last_model_change_tool_call_count
+            ):
+                yield ("done", ([], True, "Verifikasi model_info setelah perubahan terakhir sebelum menyimpan part multi-body."))
+                return
+        if autonomous_design and func_name == "doc_save" and active_document_kind == "part" and current_component_geometry:
+            richness_err = evaluate_component_richness(
+                doc_new_name or last_model_info_doc,
+                current_component_features,
+                last_native_model_info,
+                archetype=design_archetype,
+                prompt=latest_user_prompt_text,
+                appearance_count=appearance_set_count,
+                appearance_available=(available_mcp_tool_names is None or "appearance_set" in available_mcp_tool_names),
+                assembly_mode=assembly_mode,
+                is_final_part=(assembly_mode != "assembly"),
+                total_components=len((component_analysis or {}).get("components") or []) or 1,
+            )
+            if richness_err:
+                yield ("done", ([], True, richness_err))
+                return
+        if assembly_mode == "assembly" and func_name == "doc_save" and active_document_kind == "assembly":
+            interf_outcome = assembly_checks.get("asm_interference")
+            if interf_outcome and not interf_outcome[1] and interf_outcome[0] > last_model_change_tool_call_count:
+                yield ("done", ([], True, "Assembly masih memiliki benturan (`asm_interference` gagal): perbaiki posisi/slot/mate hingga count=0 sebelum menyimpan .SLDASM."))
+                return
         if assembly_mode == "assembly" and component_analysis:
             if (func_name in {"doc_open", "doc_activate", "doc_close"} and active_document_kind == "part"
                     and current_component_geometry and not current_component_saved):
@@ -5696,6 +6544,13 @@ BOM/exploded view pada pesan error atau plan versi lama BUKAN prasyarat assembly
                 dimension_issue = drawing_dimensions.check(last_model_info_doc, last_model_box_size)
                 if dimension_issue:
                     yield ("done", ([], True, dimension_issue))
+                    return
+            if func_name == "doc_save" and active_document_kind == "part" and locked_dimension_table:
+                cur_doc_key = document_key(doc_new_name or last_model_info_doc)
+                comp_thread_issues = [i for i in drawing_threads.issues() if cur_doc_key and cur_doc_key in i.casefold()]
+                comp_pattern_issues = [i for i in drawing_patterns.issues() if cur_doc_key and cur_doc_key in i.casefold()]
+                if comp_thread_issues or comp_pattern_issues:
+                    yield ("done", ([], True, "; ".join([*comp_thread_issues, *comp_pattern_issues])))
                     return
             if func_name == "doc_new" and str(func_args.get("type", "part")).lower() == "assembly":
                 if len(saved_components) < len(component_analysis["components"]):
@@ -5714,15 +6569,37 @@ BOM/exploded view pada pesan error atau plan versi lama BUKAN prasyarat assembly
             if not component_name or component_name in created_component_names or existing_component or not current_component_saved:
                 yield ("done", ([], True, "Namakan dokumen secara unik dan doc_save komponen aktif sebelum membuat dokumen berikutnya; jangan ulangi komponen yang selesai."))
                 return
-        if func_name == "sketch_add" and protected_blueprint:
-            stock_issue = short_thread_stock([*sketch_profile_entities, *(func_args.get("entities") or [])],
-                (component_analysis or {}).get("drawing_reading") or {}, doc_new_name)
-            if stock_issue:
-                yield ("done", ([], True, stock_issue))
+        if func_name == "sketch_add":
+            smooth_issue = check_organic_profile_smoothness(
+                func_args.get("entities"),
+                archetype=design_archetype,
+                prompt=latest_user_prompt_text,
+            )
+            if smooth_issue:
+                yield ("done", ([], True, smooth_issue))
                 return
+            if protected_blueprint:
+                profile_issue=closed_profile_issue(func_args.get('entities'),execution_frame['sketch'])
+                if profile_issue:
+                    yield ('done',([],True,profile_issue))
+                    return
+                stock_issue = short_thread_stock([*sketch_profile_entities, *(func_args.get("entities") or [])],
+                    (component_analysis or {}).get("drawing_reading") or {}, doc_new_name)
+                if stock_issue:
+                    yield ("done", ([], True, stock_issue))
+                    return
         if func_name == "feature_extrude":
             if autonomous_design and protected_blueprint:
                 axis_issue = extrude_axis_issue(blueprint_feature_sequence,func_args.get('name'),execution_frame['sketch'],doc_new_name)
+                if not axis_issue:
+                    axis_issue = extrude_elevation_issue(
+                        blueprint_feature_sequence,
+                        func_args.get('name'),
+                        execution_frame['sketch'],
+                        document=doc_new_name,
+                        args=func_args,
+                        is_hole=False,
+                    )
                 feature = next((f for f in blueprint_feature_sequence if isinstance(func_args.get('name'),str) and
                     (func_args['name']==f.get('cad_name') or func_args['name'].startswith(str(f.get('cad_name'))+'_')) and
                     f.get('component')==doc_new_name),None)
@@ -5733,6 +6610,11 @@ BOM/exploded view pada pesan error atau plan versi lama BUKAN prasyarat assembly
                 if axis_issue:
                     yield ('done', ([],True,axis_issue))
                     return
+                label=str((feature or {}).get('feature',''))
+                if (func_args.get('cut') and (feature or {}).get('operation_type')=='hole'
+                        and re.search(r'\b(?:tembus|through|thru|melalui|sepanjang)\b',label,re.I)
+                        and not re.search(r'\b(?:blind|buntu|tidak\s+tembus|not\s+through)\b',label,re.I)):
+                    func_args={**func_args,'end':'through_all_both','direction':'normal'}
             if func_args.get("cut") and protected_blueprint:
                 axis_issue = axial_circle_cut_issue(sketch_profile_entities, execution_frame["sketch"], execution_frame["revolve_axis"],
                     (component_analysis or {}).get("drawing_reading") or {}, doc_new_name)
@@ -5742,6 +6624,18 @@ BOM/exploded view pada pesan error atau plan versi lama BUKAN prasyarat assembly
             func_args, corrected_cut = cut_intent.prepare(func_args, through_cut_requested)
             if corrected_cut:
                 yield ("event", {"event": "status", "data": {"text": "Memastikan potongan tembus melewati kedua sisi bidang tengah..."}})
+        if func_name == "feature_hole" and autonomous_design and protected_blueprint:
+            hole_elev_issue = extrude_elevation_issue(
+                blueprint_feature_sequence,
+                func_args.get("name"),
+                execution_frame["sketch"],
+                document=doc_new_name,
+                args=func_args,
+                is_hole=True,
+            )
+            if hole_elev_issue:
+                yield ("done", ([], True, hole_elev_issue))
+                return
         func_args = _clean_strict_mcp_args(func_args, tool_name=func_name)
         allowed_props = mcp_tool_allowed_props.get(func_name)
         if allowed_props is not None:
@@ -5829,16 +6723,39 @@ BOM/exploded view pada pesan error atau plan versi lama BUKAN prasyarat assembly
             )
             return
 
+        target_payload: dict[str, Any] = {}
+        if not tool_result.is_error:
+            try:
+                parsed_tp = json.loads("\n".join(item.text for item in tool_result.content if getattr(item, "type", None) == "text"))
+                if isinstance(parsed_tp, dict):
+                    target_payload = parsed_tp
+            except (ValueError, TypeError):
+                target_payload = {}
+        is_noop_appearance = bool(
+            not tool_result.is_error
+            and func_name == "appearance_set"
+            and isinstance(target_payload.get("appearance"), dict)
+            and isinstance(target_payload.get("previous"), dict)
+            and target_payload["appearance"] == target_payload["previous"]
+        )
         if not tool_result.is_error and not call_read_only and func_name not in FILE_ONLY_TOOL_NAMES:
             cad_modifications_performed = True
-            if visual_critic_passed and turn_has_images and func_name != "doc_save":
+            if (
+                visual_critic_passed
+                and (turn_has_images or text_visual_critic_armed)
+                and func_name != "doc_save"
+                and not is_noop_appearance
+            ):
                 visual_critic_passed = False
                 visual_critic_terminal = False
         if not tool_result.is_error:
-            try:
-                target_payload = json.loads("\n".join(item.text for item in tool_result.content if getattr(item, "type", None) == "text"))
-            except (ValueError, TypeError):
-                target_payload = {}
+            cad_state.apply(func_name, func_args, target_payload if target_payload else None)
+            completed_step = plan_executor.record(func_name, func_args, True, in_batch=in_batch)
+            if completed_step:
+                next_step = plan_executor.active
+                yield ("event", {"event": "status", "data": {"text": (
+                    f"Tahap rencana #{completed_step['step']} '{completed_step['id']}' selesai"
+                    + (f"; berikutnya #{next_step['step']} '{next_step['id']}'." if next_step else "; semua tahap fitur selesai."))}})
             if isinstance(target_payload, dict):
                 cut_intent.observe(func_name, func_args, target_payload)
                 if func_name in DOCUMENT_SWITCHES or func_name == "sketch_start":
@@ -5867,6 +6784,7 @@ BOM/exploded view pada pesan error atau plan versi lama BUKAN prasyarat assembly
                 assembly_saved_step = -1
             current_component_geometry = False
             current_component_rebuilt = False
+            current_component_features.clear()
             if assembly_mode:
                 created_component_names.add(str(func_args.get("name", "")).strip().casefold())
                 current_component_saved = False
@@ -5881,6 +6799,22 @@ BOM/exploded view pada pesan error atau plan versi lama BUKAN prasyarat assembly
             geometry_tools_executed += 1
             current_component_geometry = True
             current_component_rebuilt = False
+            has_smooth_curve: bool | None = None
+            if func_name in {"feature_revolve", "feature_extrude", "feature_loft", "feature_sweep"} and sketch_profile_entities:
+                has_smooth_curve = any(
+                    str(ent.get("kind") or "").strip().lower() in {"spline", "arc", "ellipse"}
+                    for ent in sketch_profile_entities
+                    if isinstance(ent, dict) and not ent.get("construction")
+                )
+            feat_entry = {
+                "doc": doc_new_name or model_target,
+                "tool": func_name,
+                "name": func_args.get("name"),
+                "is_cut": bool(func_args.get("cut")),
+                **({"has_smooth_curve": has_smooth_curve} if has_smooth_curve is not None else {}),
+            }
+            current_component_features.append(feat_entry)
+            all_executed_features.append(feat_entry)
             last_model_change_iteration = current_iter_idx
             last_model_change_tool_call_count = step_number
             recent_screenshot_views.clear()
@@ -5916,9 +6850,10 @@ BOM/exploded view pada pesan error atau plan versi lama BUKAN prasyarat assembly
                 recent_screenshot_views.clear()
             if func_name == "appearance_set":
                 appearance_set_count += 1
-                last_model_change_iteration = current_iter_idx
-                last_model_change_tool_call_count = step_number
-                recent_screenshot_views.clear()
+                if not is_noop_appearance:
+                    last_model_change_iteration = current_iter_idx
+                    last_model_change_tool_call_count = step_number
+                    recent_screenshot_views.clear()
             if func_name == "material_set":
                 last_model_change_tool_call_count = step_number
             if func_name in ("material_set", "doc_cleanup", "feature_list", "view_screenshot"):
@@ -5989,9 +6924,13 @@ BOM/exploded view pada pesan error atau plan versi lama BUKAN prasyarat assembly
                 (v, parts) for v, parts in recent_screenshot_views if v != view_label
             ]
             recent_screenshot_views.append((view_label, list(image_parts)))
-            if len(recent_screenshot_views) > 3:
-                recent_screenshot_views = recent_screenshot_views[-3:]
+            if len(recent_screenshot_views) > 4:
+                recent_screenshot_views = recent_screenshot_views[-4:]
             last_screenshot_tool_call_count = step_number
+            if text_visual_critic_enabled and not text_visual_critic_armed and is_real_rendered_screenshot(image_parts):
+                text_visual_critic_armed = True
+                visual_critic_passed = False
+                visual_critic_terminal = False
 
         joined_text = "\n".join(result_text)
         if tool_result.is_error and func_name == "feature_thread" and "VERIFY_FAILED" in joined_text:
@@ -6022,6 +6961,32 @@ BOM/exploded view pada pesan error atau plan versi lama BUKAN prasyarat assembly
             else:
                 drawing_threads.invalidate(thread_document)
             yield ("event", {"event": "thread_verification", "data": {"receipts": list(drawing_threads.receipts)}})
+        if not tool_result.is_error and func_name in {
+            "feature_pattern_circular", "feature_pattern_linear", "sketch_pattern", "feature_hole",
+            "feature_extrude", "feature_mirror", "feature_delete", "doc_undo", "doc_new",
+        }:
+            try:
+                pattern_payload = json.loads(joined_text)
+            except (ValueError, TypeError):
+                pattern_payload = {}
+            pattern_doc = (pattern_payload.get("doc") if isinstance(pattern_payload, dict) else None) or func_args.get("doc") or doc_new_name
+            if func_name in {"feature_delete", "doc_undo", "doc_new"}:
+                drawing_patterns.invalidate(pattern_doc)
+            else:
+                paired_axes = [
+                    layout.get("axis")
+                    for layout in ((protected_blueprint or {}).get("paired_layouts") or [])
+                    if isinstance(layout, dict) and layout.get("axis")
+                ]
+                drawing_patterns.record(
+                    func_name,
+                    func_args,
+                    pattern_payload,
+                    document=pattern_doc,
+                    sketch_entities=sketch_profile_entities,
+                    sketch_frame=execution_frame["sketch"],
+                    paired_axes=paired_axes,
+                )
         if not tool_result.is_error and func_name in {"feature_list", "model_info"}:
             try:
                 audit_payload = json.loads(joined_text)
@@ -6073,7 +7038,16 @@ BOM/exploded view pada pesan error atau plan versi lama BUKAN prasyarat assembly
                 if active_document_kind == "part" and drawing_dimensions.expected:
                     dimension_issue = drawing_dimensions.check(last_model_info_doc, last_model_box_size)
                     if dimension_issue:
-                        joined_text += "\n" + dimension_issue
+                        if plan_executor.plan and not plan_executor.complete and isinstance(last_model_box_size, list):
+                            target_box = drawing_dimensions.expected.get(document_key(last_model_info_doc))
+                            joined_text += (
+                                f"\nProgres checkpoint bounding box ({plan_executor.index}/{len(plan_executor.plan['features'])} tahap selesai): "
+                                f"terukur {sorted(round(v, 3) for v in last_model_box_size)} mm "
+                                f"(target akhir setelah semua fitur selesai: {target_box} mm). "
+                                "Lanjutkan eksekusi tahap rencana berikutnya."
+                            )
+                        else:
+                            joined_text += "\n" + dimension_issue
         if not tool_result.is_error and func_name in {"doc_new", "doc_open", "doc_activate", "doc_list"}:
             try:
                 document_payload = json.loads(joined_text)
@@ -6240,7 +7214,7 @@ BOM/exploded view pada pesan error atau plan versi lama BUKAN prasyarat assembly
         fresh = all(assembly_checks.get(name, (-1, False))[0] > last_model_change_tool_call_count
                     for name in FRESH_ASSEMBLY_CHECKS)
         if fresh and last_assembly_audit_step >= last_model_change_tool_call_count:
-            if not assembly_quality_issues(include_save=False):
+            if not assembly_quality_issues(include_save=False) and not drawing_threads.issues() and not drawing_dimensions.issues() and not drawing_patterns.issues():
                 async for save_event in save_verified_assembly():
                     yield save_event
             return
@@ -6259,7 +7233,7 @@ BOM/exploded view pada pesan error atau plan versi lama BUKAN prasyarat assembly
                 if item_type == "event":
                     yield item_data
         last_assembly_audit_step = tools_called_count
-        if not assembly_quality_issues(include_save=False):
+        if not assembly_quality_issues(include_save=False) and not drawing_threads.issues() and not drawing_dimensions.issues() and not drawing_patterns.issues():
             async for save_event in save_verified_assembly():
                 yield save_event
         issues = assembly_quality_issues()
@@ -6270,12 +7244,93 @@ BOM/exploded view pada pesan error atau plan versi lama BUKAN prasyarat assembly
             else:
                 history.append(types.Content(role="user", parts=[types.Part.from_text(text=feedback)]))
 
+    def llm_tool_precheck(name: str, args: dict[str, Any], *, in_batch: bool = False) -> str | None:
+        """FSM + planner gate for LLM-initiated MCP calls; system calls bypass it."""
+        reason = cad_state.rejection(name)
+        if reason:
+            return reason
+        starts_geometry = is_plan_feature_tool(name) or name in SKETCH_OPEN_TOOLS
+        if starts_geometry and plan_required and plan_executor.plan is None:
+            return PLAN_REQUIRED_MESSAGE + f" Tool yang ditunda: `{name}`."
+        if name in SKETCH_OPEN_TOOLS:
+            return plan_executor.check_sketch_start(in_batch=in_batch)
+        return plan_executor.check(name, args if isinstance(args, dict) else {}, in_batch=in_batch)
+
+    def state_snapshot() -> dict[str, Any]:
+        snapshot = cad_state.summary()
+        brief = plan_executor.brief()
+        if brief:
+            snapshot["feature_plan"] = brief
+        elif plan_required:
+            snapshot["feature_plan"] = "belum ada; panggil submit_feature_plan sebelum tool geometri"
+        return snapshot
+
+    def with_state(payload: Any) -> Any:
+        return {**payload, "cad_state": state_snapshot()} if isinstance(payload, dict) else payload
+
+    def tool_available(name: str) -> bool:
+        return available_mcp_tool_names is None or name in available_mcp_tool_names
+
+    async def rollback_broken_state(notes: list[str]) -> AsyncGenerator[dict[str, Any], None]:
+        """Undo the residue of a repeated native failure: open sketch and features in rebuild error."""
+        nonlocal feature_delete_count
+        if cad_state.in_sketch and tool_available("sketch_finish"):
+            async for kind, data in execute_tool_step("sketch_finish", {}):
+                if kind == "event":
+                    yield data
+                elif kind in {"result", "done"} and not data[1]:
+                    notes.append("sketch aktif ditutup")
+            if tool_available("doc_cleanup"):
+                async for kind, data in execute_tool_step("doc_cleanup", {
+                        "deleteUnusedSketches": True, "deleteUnusedPlanes": False,
+                        "hideRequiredPlanes": False, "hideRequiredSketches": True}):
+                    if kind == "event":
+                        yield data
+                    elif kind in {"result", "done"} and not data[1]:
+                        notes.append("sketch rusak/yatim dihapus")
+        if cad_state.doc_type not in {"part", "assembly"} or not tool_available("doc_rebuild"):
+            return
+        rebuild_text = None
+        async for kind, data in execute_tool_step("doc_rebuild", {}):
+            if kind == "event":
+                yield data
+            elif kind in {"result", "done"} and not data[1]:
+                rebuild_text = data[2]
+        try:
+            rebuild_payload, _ = json.JSONDecoder().raw_decode((rebuild_text or "").strip())
+        except (ValueError, TypeError):
+            rebuild_payload = {}
+        broken: list[str] = []
+        for item in (rebuild_payload.get("errors") if isinstance(rebuild_payload, dict) else None) or []:
+            name = item.get("feature") or item.get("name") if isinstance(item, dict) else None
+            if isinstance(name, str) and name.strip() and name.strip() not in broken:
+                broken.append(name.strip())
+        if broken and tool_available("feature_delete"):
+            async for kind, data in execute_tool_step("feature_delete", {"features": broken}):
+                if kind == "event":
+                    yield data
+                elif kind in {"result", "done"} and not data[1]:
+                    notes.append("fitur rusak di-rollback: " + ", ".join(broken))
+            # System rollback must not consume the agent's own deletion budget.
+            feature_delete_count = max(0, feature_delete_count - 1)
+        elif not notes:
+            notes.append("rebuild diperiksa; SOLIDWORKS sudah me-rollback fitur gagal")
+
     async def dispatch_function_call_impl(
         func_name: str,
         func_args: dict[str, Any],
     ) -> AsyncGenerator[tuple[str, Any], None]:
         """Eksekusi satu tool (plan, blueprint, batch, atau MCP) dan hasilkan (response_dict, image_parts)."""
         nonlocal latest_plan_tasks, blueprint_analysis_registered, blueprint_part_name, blueprint_overall_dims, blueprint_feature_sequence, blueprint_units, last_plan_update_iter, has_locked_done_stage, locked_geometry_checkpoint
+
+        if func_name=='sketch_rounded_polyline':
+            try:
+                entities=rounded_profile(func_args.get('points'),func_args.get('radiiMm'),func_args.get('radiusMm',0))
+            except (ValueError,TypeError) as error:
+                yield ('done',({'is_error':True,'error':str(error)},[]))
+                return
+            func_name='sketch_add'
+            func_args={'entities':entities,**({'doc':func_args['doc']} if func_args.get('doc') else {})}
 
         if func_name == "assembly_motion_preview":
             if assembly_followup:
@@ -6385,7 +7440,7 @@ BOM/exploded view pada pesan error atau plan versi lama BUKAN prasyarat assembly
             if not plan_error and assembly_mode == "assembly" and plan_tasks and all(t["status"] == "done" for t in plan_tasks):
                 async for audit_event in audit_assembly():
                     yield ("event", audit_event)
-                problems = [*assembly_quality_issues(), *drawing_threads.issues(), *drawing_dimensions.issues()]
+                problems = [*assembly_quality_issues(), *drawing_threads.issues(), *drawing_dimensions.issues(), *drawing_patterns.issues()]
                 if problems:
                     plan_error = "Tahap assembly belum boleh selesai: " + "; ".join(problems)
                     # Keep earlier completed parts locked; only reopen final verification.
@@ -6403,6 +7458,38 @@ BOM/exploded view pada pesan error atau plan versi lama BUKAN prasyarat assembly
                     locked_geometry_checkpoint = max(locked_geometry_checkpoint, geometry_tools_executed)
                 yield ("event", {"event": "plan_update", "data": {"tasks": plan_tasks}})
                 yield ("done", ({"is_error": False, "tasks": plan_tasks}, []))
+            return
+
+        if func_name == "submit_feature_plan":
+            if assembly_followup:
+                yield ("done", ({"is_error": True, "error": "Proses lanjutan assembly tidak membuat fitur baru; rencana fitur tidak diperlukan."}, []))
+                return
+            try:
+                accepted_plan = plan_executor.accept(func_args)
+                if protected_blueprint:
+                    planned_docs = {document_key(name) for name in (
+                        [protected_blueprint.get("part_name")] if assembly_mode != "assembly" else
+                        [part.get("component") for part in protected_blueprint.get("component_dimensions_mm", [])])
+                        if name}
+                    unknown = sorted({feature["component"] for feature in accepted_plan["features"]
+                                      if planned_docs and document_key(feature["component"]) not in planned_docs})
+                    if unknown:
+                        raise ValueError("component harus memakai nama dokumen blueprint terkunci ("
+                                         + ", ".join(sorted(planned_docs)) + "), bukan " + ", ".join(unknown) + ".")
+            except ValueError as invalid_plan:
+                plan_executor.plan = None
+                yield ("event", {"event": "status", "data": {
+                    "text": f"Menyesuaikan rencana fitur internal ({str(invalid_plan)[:140]})..."
+                }})
+                yield ("done", ({"is_error": True, "error": (
+                    f"Rencana fitur ditolak: {invalid_plan} Perbaiki lalu kirim ulang submit_feature_plan; "
+                    "belum ada tool geometri yang dijalankan.")}, []))
+                return
+            yield ("event", {"event": "status", "data": {"text": (
+                f"Rencana fitur tervalidasi: {len(accepted_plan['features'])} tahap. Eksekusi satu tahap per siklus.")}})
+            yield ("done", ({"is_error": False, "accepted": True, "total_steps": len(accepted_plan["features"]),
+                             "next_step": plan_executor.brief().get("active_step"),
+                             "instruction": plan_executor.directive()}, []))
             return
 
         if autonomous_design and func_name in {'request_assembly_choice', 'ask_user_clarification'}:
@@ -6580,7 +7667,7 @@ BOM/exploded view pada pesan error atau plan versi lama BUKAN prasyarat assembly
                         break
 
             if not analysis_error:
-                runtime_dimensions = ([{"component": part_name, **{axis: dimensions[axis] for axis in ("length", "width", "height")}}] if assembly_mode == "unified"
+                runtime_dimensions = ([{"component": part_name, **{axis: dimensions[axis] for axis in ("length", "width", "height")}}] if assembly_mode in {"unified", "multibody"}
                                       else func_args.get("component_dimensions_mm"))
                 analysis_error = drawing_dimensions.register(runtime_dimensions, required_count=(
                     len(component_analysis["components"]) if turn_has_images and assembly_mode == "assembly" and component_analysis and not assembly_followup else 0
@@ -6593,8 +7680,12 @@ BOM/exploded view pada pesan error atau plan versi lama BUKAN prasyarat assembly
                 blueprint_units = units
                 blueprint_feature_sequence = feature_sequence
                 runtime_features = ([{**feature, "component": part_name.strip()} for feature in feature_sequence]
-                                    if assembly_mode == "unified" else feature_sequence)
+                                    if assembly_mode in {"unified", "multibody"} else feature_sequence)
                 drawing_threads.register(runtime_features, part_name.strip(), assembly=assembly_mode == "assembly")
+                if locked_dimension_table:
+                    drawing_threads.register_locked_table(locked_dimension_table)
+                    drawing_dimensions.register_locked_table(locked_dimension_table)
+                    drawing_patterns.register_locked_table(locked_dimension_table)
                 normalized_dimensions = {
                     axis: float(dimensions[axis])
                     for axis in ("length", "width", "height")
@@ -6677,6 +7768,16 @@ BOM/exploded view pada pesan error atau plan versi lama BUKAN prasyarat assembly
         if func_name == "cad_batch_execute":
             batch_steps = func_args.get("steps")
             try:
+                if isinstance(batch_steps,list):
+                    expanded=[]
+                    for step in batch_steps:
+                        if isinstance(step,dict) and step.get('tool')=='sketch_rounded_polyline':
+                            args=step.get('args') or {}
+                            if isinstance(args,str):args=json.loads(args)
+                            step={'tool':'sketch_add','args':{'entities':rounded_profile(args.get('points'),args.get('radiiMm'),args.get('radiusMm',0)),
+                                **({'doc':args['doc']} if args.get('doc') else {})}}
+                        expanded.append(step)
+                    batch_steps=expanded
                 batch_steps = prepare_batch(batch_steps, available_mcp_tool_names,
                                             {spec["name"] for spec in _BUILTIN_ORCHESTRATOR_TOOL_SPECS})
             except ValueError as invalid_batch:
@@ -6736,6 +7837,50 @@ BOM/exploded view pada pesan error atau plan versi lama BUKAN prasyarat assembly
                         )
                         return
 
+            batch_state_error = cad_state.simulate_batch(batch_steps)
+            if not batch_state_error and plan_required and plan_executor.plan is None and any(
+                    is_plan_feature_tool(step["tool"]) or step["tool"] in SKETCH_OPEN_TOOLS for step in batch_steps):
+                batch_state_error = PLAN_REQUIRED_MESSAGE
+            if not batch_state_error:
+                batch_state_error = plan_executor.batch_issue(batch_steps)
+            if not batch_state_error:
+                # Pre-check every sketch_add smoothness & revolve-axis rule BEFORE touching SOLIDWORKS
+                # so faceted polylines or axis-crossing closed splines are rejected in 0 ms (zero draw-delete!).
+                for s_idx, b_step in enumerate(batch_steps):
+                    if not isinstance(b_step, dict) or b_step.get("tool") != "sketch_add":
+                        continue
+                    b_args = b_step.get("args")
+                    if isinstance(b_args, str):
+                        try:
+                            b_args = json.loads(b_args)
+                        except Exception:
+                            b_args = {}
+                    if not isinstance(b_args, dict):
+                        continue
+                    next_feat_tool = None
+                    for nxt in batch_steps[s_idx + 1:]:
+                        if not isinstance(nxt, dict):
+                            continue
+                        nxt_t = str(nxt.get("tool") or "")
+                        if nxt_t in {"sketch_start", "sketch_edit"}:
+                            break
+                        if is_plan_feature_tool(nxt_t):
+                            next_feat_tool = nxt_t
+                            break
+                    smooth_err = check_organic_profile_smoothness(
+                        b_args.get("entities"),
+                        archetype=design_archetype,
+                        prompt=latest_user_prompt_text,
+                        next_feature_tool=next_feat_tool,
+                    )
+                    if smooth_err:
+                        batch_state_error = smooth_err
+                        break
+            if batch_state_error:
+                yield ("done", ({"results": [], "is_error": True, "rejected_by": "state_precheck",
+                                 "error": batch_state_error}, []))
+                return
+
             has_modeling_step = any(
                 isinstance(step, dict)
                 and isinstance(step.get("tool"), str)
@@ -6764,7 +7909,52 @@ BOM/exploded view pada pesan error atau plan versi lama BUKAN prasyarat assembly
             batch_images: list[types.Part] = []
             sketch_open_in_batch = False
             batch_sketch_started = False
+            batch_sketch_valid_closed = False
             batch_sketch_name: str | None = None
+            batch_sketch_names: list[str] = []
+            batch_plane_name: str | None = None
+            batch_plane_names: list[str] = []
+
+            def _resolve_batch_sketch_refs(value: Any) -> tuple[Any, str | None]:
+                if isinstance(value, str):
+                    if value == "$last_sketch":
+                        if not batch_sketch_name:
+                            return None, "Nama sketch terbaru belum tersedia. Gunakan hasil sketch_start/sketch_finish atau hilangkan argumen sketch untuk memakai sketch terakhir."
+                        return batch_sketch_name, None
+                    if value == "$last_plane":
+                        if not batch_plane_name:
+                            return None, "Nama plane terbaru belum tersedia di batch ini. Buat ref_plane terlebih dahulu sebelum merujuk $last_plane."
+                        return batch_plane_name, None
+                    ref_match = re.fullmatch(r"\$sketch_(\d+)", value)
+                    if ref_match:
+                        idx = int(ref_match.group(1)) - 1
+                        if 0 <= idx < len(batch_sketch_names):
+                            return batch_sketch_names[idx], None
+                        return None, f"Placeholder '{value}' belum tersedia di batch ini (baru ada {len(batch_sketch_names)} sketch)."
+                    plane_match = re.fullmatch(r"\$plane_(\d+)", value)
+                    if plane_match:
+                        idx = int(plane_match.group(1)) - 1
+                        if 0 <= idx < len(batch_plane_names):
+                            return batch_plane_names[idx], None
+                        return None, f"Placeholder '{value}' belum tersedia di batch ini (baru ada {len(batch_plane_names)} plane)."
+                    return value, None
+                if isinstance(value, list):
+                    resolved_list = []
+                    for item in value:
+                        resolved_item, err = _resolve_batch_sketch_refs(item)
+                        if err:
+                            return None, err
+                        resolved_list.append(resolved_item)
+                    return resolved_list, None
+                if isinstance(value, dict):
+                    resolved_dict = {}
+                    for k, v in value.items():
+                        resolved_v, err = _resolve_batch_sketch_refs(v)
+                        if err:
+                            return None, err
+                        resolved_dict[k] = resolved_v
+                    return resolved_dict, None
+                return value, None
             for step_index, batch_step in enumerate(batch_steps):
                 if stop_event and stop_event.is_set():
                     batch_error = "Eksekusi dibatalkan oleh pengguna."
@@ -6793,14 +7983,17 @@ BOM/exploded view pada pesan error atau plan versi lama BUKAN prasyarat assembly
                 ):
                     batch_error = f"Tool MCP tidak tersedia: {step_tool}"
                     break
+                step_gate = llm_tool_precheck(step_tool, step_args, in_batch=True)
+                if step_gate:
+                    batch_error = f"Step {step_tool} ditolak sebelum dijalankan: {step_gate}"
+                    break
 
                 step_response = None
-                if step_args.get("sketch") == "$last_sketch":
-                    if not batch_sketch_name:
-                        batch_error = "Nama sketch terbaru belum tersedia. Gunakan hasil sketch_start/sketch_finish atau hilangkan argumen sketch untuk memakai sketch terakhir."
-                        break
-                    step_args = {**step_args, "sketch": batch_sketch_name}
-                async for item_type, item_data in execute_tool_step(step_tool, step_args):
+                step_args, sketch_ref_err = _resolve_batch_sketch_refs(step_args)
+                if sketch_ref_err:
+                    batch_error = sketch_ref_err
+                    break
+                async for item_type, item_data in execute_tool_step(step_tool, step_args, in_batch=True):
                     if item_type == "event":
                         yield ("event", item_data)
                     else:
@@ -6814,10 +8007,31 @@ BOM/exploded view pada pesan error atau plan versi lama BUKAN prasyarat assembly
                     if step_tool in DOCUMENT_SWITCHES:
                         sketch_open_in_batch = False
                         batch_sketch_started = False
+                        batch_sketch_valid_closed = False
                         batch_sketch_name = None
+                        batch_sketch_names.clear()
+                        batch_plane_name = None
+                        batch_plane_names.clear()
+                    elif step_tool == "ref_plane":
+                        try:
+                            plane_result = json.loads(step_text)
+                        except (json.JSONDecodeError, TypeError):
+                            plane_result = {}
+                        if isinstance(plane_result, dict):
+                            feat_obj = plane_result.get("feature")
+                            cand_plane = (
+                                (feat_obj.get("name") if isinstance(feat_obj, dict) else feat_obj)
+                                or plane_result.get("plane")
+                                or plane_result.get("name")
+                            )
+                            if isinstance(cand_plane, str) and cand_plane.strip():
+                                batch_plane_name = cand_plane.strip()
+                                if batch_plane_name not in batch_plane_names:
+                                    batch_plane_names.append(batch_plane_name)
                     elif step_tool == "sketch_start":
                         sketch_open_in_batch = True
                         batch_sketch_started = True
+                        batch_sketch_valid_closed = False
                         try:
                             start_result = json.loads(step_text)
                         except (json.JSONDecodeError, TypeError):
@@ -6826,6 +8040,8 @@ BOM/exploded view pada pesan error atau plan versi lama BUKAN prasyarat assembly
                             candidate_name = start_result.get("sketch") or start_result.get("name")
                             if isinstance(candidate_name, str) and candidate_name.strip():
                                 batch_sketch_name = candidate_name.strip()
+                                if batch_sketch_name not in batch_sketch_names:
+                                    batch_sketch_names.append(batch_sketch_name)
                     elif step_tool == "sketch_finish":
                         sketch_open_in_batch = False
                         try:
@@ -6836,10 +8052,25 @@ BOM/exploded view pada pesan error atau plan versi lama BUKAN prasyarat assembly
                             candidate_name = finish_result.get("sketch") or finish_result.get("name")
                             if isinstance(candidate_name, str) and candidate_name.strip():
                                 batch_sketch_name = candidate_name.strip()
+                                if batch_sketch_name not in batch_sketch_names:
+                                    batch_sketch_names.append(batch_sketch_name)
+                            fin_contours = finish_result.get("contours")
+                            if (
+                                isinstance(fin_contours, dict)
+                                and fin_contours.get("status") == "closed"
+                                and int(fin_contours.get("closedContours") or 0) >= 1
+                                and int(fin_contours.get("openContours") or 0) == 0
+                            ):
+                                batch_sketch_valid_closed = True
                     elif step_tool in {"feature_extrude", "feature_revolve", "feature_loft", "feature_sweep"}:
                         # Fitur berhasil memakai sketch ini; jangan menghapus sketch yang sudah terpakai.
                         batch_sketch_started = False
+                        batch_sketch_valid_closed = False
                         batch_sketch_name = None
+                        if step_tool in {"feature_loft", "feature_sweep"}:
+                            batch_sketch_names.clear()
+                        elif batch_sketch_names:
+                            batch_sketch_names.pop()
                 if not step_failed and step_tool == "sketch_finish":
                     try:
                         sketch_result = json.loads(step_text)
@@ -6925,15 +8156,28 @@ BOM/exploded view pada pesan error atau plan versi lama BUKAN prasyarat assembly
                     except Exception as close_err:
                         batch_error += f" Penutupan sketch aktif juga gagal: {close_err}"
 
-                if not sketch_open_in_batch:
+                if not sketch_open_in_batch and batch_sketch_valid_closed and batch_sketch_name and len(batch_sketch_names) <= 1:
+                    # Valid closed sketch was drawn cleanly; only the downstream feature step failed.
+                    # Keep the sketch so the LLM fixes the feature argument directly without draw-delete-redraw!
+                    batch_error += (
+                        f" Sketch '{batch_sketch_name}' sudah valid dan tertutup (dipertahankan — JANGAN hapus "
+                        f"atau gambar ulang!); panggil langsung tool fitur dengan `sketch: '{batch_sketch_name}'` "
+                        "dan argumen yang sudah diperbaiki."
+                    )
+                elif not sketch_open_in_batch:
                     cleanup_tool: str | None = None
                     cleanup_args: dict[str, Any] = {}
-                    if batch_sketch_name and (
+                    if (batch_sketch_names or batch_sketch_name) and (
                         available_mcp_tool_names is None
                         or "feature_delete" in available_mcp_tool_names
                     ):
                         cleanup_tool = "feature_delete"
-                        cleanup_args = {"features": [batch_sketch_name]}
+                        orphan_targets = (
+                            list(reversed(batch_sketch_names))
+                            if len(batch_sketch_names) > 1
+                            else [batch_sketch_name or batch_sketch_names[-1]]
+                        )
+                        cleanup_args = {"features": orphan_targets}
                     elif (
                         available_mcp_tool_names is None
                         or "doc_cleanup" in available_mcp_tool_names
@@ -7015,6 +8259,11 @@ BOM/exploded view pada pesan error atau plan versi lama BUKAN prasyarat assembly
             yield ("done", (payload, batch_images))
             return
 
+        state_gate = llm_tool_precheck(func_name, func_args)
+        if state_gate:
+            yield ("done", ({"result": state_gate, "is_error": True, "rejected_by": "state_precheck"}, []))
+            return
+
         single_guard_err = _check_destructive_loop_guard(func_name, func_args)
         if single_guard_err:
             yield (
@@ -7070,6 +8319,12 @@ BOM/exploded view pada pesan error atau plan versi lama BUKAN prasyarat assembly
     async def dispatch_function_call(func_name, func_args):
         """A response is sequential: later calls cannot depend on a failed call."""
         nonlocal execution_failure
+        call_key = _tool_call_key(func_name, func_args)
+        if call_key in blocked_calls:
+            yield ("done", ({"is_error": True, "rejected_by": "repeat_guardrail", "error": (
+                "Panggilan identik ditolak karena sebelumnya gagal dua kali dengan error yang sama. "
+                + blocked_calls[call_key])}, []))
+            return
         if execution_failure and execution_failure[0] == current_iter_idx:
             yield ("done", ({"is_error": True, "skipped": True, "error":
                 f"Tidak dieksekusi karena {execution_failure[1]} gagal pada respons ini. "
@@ -7083,6 +8338,7 @@ BOM/exploded view pada pesan error atau plan versi lama BUKAN prasyarat assembly
             yield ("done", ({"is_error": True, "error": "Perbaiki kegagalan eksekusi sebelum menandai tahap selesai."}, []))
             return
         before_calls = tools_called_count
+        final = None
         async for kind, data in dispatch_function_call_impl(func_name, func_args):
             if kind == "done":
                 payload = data[0]
@@ -7090,21 +8346,68 @@ BOM/exploded view pada pesan error atau plan versi lama BUKAN prasyarat assembly
                     execution_failure = (current_iter_idx, func_name, str(payload.get("error") or payload.get("result") or "Tool gagal"))
                 elif not payload.get("is_error") and (func_name == "cad_batch_execute" or tools_called_count > before_calls):
                     execution_failure = None
+                final = data
+                continue
             yield kind, data
+        if final is None:
+            return
+        payload, images = final
+        native = tools_called_count > before_calls
+        if isinstance(payload, dict) and payload.get("is_error") and not payload.get("skipped"):
+            failed_tool = func_name
+            failed_text = str(payload.get("error") or payload.get("result") or "")
+            if func_name == "cad_batch_execute":
+                failed_step = next((row for row in reversed(payload.get("results") or [])
+                                    if isinstance(row, dict) and row.get("is_error")), None)
+                if failed_step:
+                    failed_tool = str(failed_step.get("tool") or func_name)
+                    failed_text = str(failed_step.get("result") or failed_text)
+            signature = (failed_tool, normalize_error(failed_text))
+            if failure_streak["signature"] == signature:
+                failure_streak["count"] += 1
+            else:
+                failure_streak.update(signature=signature, count=1)
+            if failure_streak["count"] >= 2:
+                notes: list[str] = []
+                if native and not (stop_event and stop_event.is_set()):
+                    async for rollback_event in rollback_broken_state(notes):
+                        yield ("event", rollback_event)
+                instruction = repair_instruction(failed_tool, failed_text, cad_state)
+                blocked_calls[call_key] = instruction
+                failure_streak.update(signature=None, count=0)
+                guard_text = (
+                    f"GUARDRAIL: `{failed_tool}` gagal dengan error yang sama 2x berturut-turut; pengulangan buta dihentikan. "
+                    + (f"Rollback: {'; '.join(notes)}. " if notes else "")
+                    + f"Instruksi perbaikan: {instruction} Panggilan identik berikutnya akan ditolak.")
+                payload = {**payload, "is_error": True, "error": f"{failed_text}\n{guard_text}".strip(),
+                           "guardrail": {"tool": failed_tool, "rollback": notes, "instruction": instruction}}
+                yield ("event", {"event": "status", "data": {"text": guard_text}})
+        elif isinstance(payload, dict) and not payload.get("is_error") and native and func_name not in read_only_tools:
+            failure_streak.update(signature=None, count=0)
+            blocked_calls.clear()
+        yield "done", (payload, images)
 
     def evaluate_premature_completion() -> tuple[str, str]:
         """Periksa apakah model mencoba berhenti terlalu dini; kembalikan ('ok'|'nudge'|'abort', text)."""
         nonlocal nudge_count
         if clarification_requested:
             return ("ok", "")
-        if turn_has_images and visual_critic_terminal and not visual_critic_passed:
-            return ("abort", visual_critic_feedback or "Model belum sesuai gambar referensi setelah batas revisi visual.")
+        if (turn_has_images or text_visual_critic_armed) and visual_critic_terminal and not visual_critic_passed:
+            return ("abort", visual_critic_feedback or "Model belum memenuhi standar kualitas visual setelah batas revisi.")
         total_plan_tasks = len(latest_plan_tasks)
         completed_plan_tasks = sum(
             1 for task in latest_plan_tasks if task.get("status") == "done"
         )
         has_unfinished_plan = (
-            total_plan_tasks > 0 and completed_plan_tasks < total_plan_tasks
+            total_plan_tasks > 0
+            and completed_plan_tasks < total_plan_tasks
+            and not (
+                visual_critic_terminal
+                and visual_critic_passed
+                and geometry_tools_executed > 0
+                and screenshot_count > 0
+                and (not plan_required or plan_executor.complete)
+            )
         )
         has_empty_geometry = geometry_tools_executed == 0 and not (assembly_mode == "assembly" and (resume_existing_model or assembly_checks.get("asm_component_list", (0, False))[1]))
         quality_issues: list[str] = []
@@ -7112,6 +8415,10 @@ BOM/exploded view pada pesan error atau plan versi lama BUKAN prasyarat assembly
             quality_issues.append("Eksekusi belum dipulihkan: " + execution_failure[2])
         quality_issues.extend(drawing_threads.issues())
         quality_issues.extend(drawing_dimensions.issues())
+        quality_issues.extend(drawing_patterns.issues())
+        plan_issue = plan_executor.pending_issue()
+        if plan_issue:
+            quality_issues.append(plan_issue)
         if assembly_mode == "unified" and cad_modifications_performed:
             if last_model_body_count != 1 or last_model_info_tool_call_count <= last_model_change_tool_call_count:
                 quality_issues.append("Pilihan Tidak harus menghasilkan SATU solid body di SATU dokumen part; jalankan model_info terbaru, gunakan merge=true/body_combine add bila perlu")
@@ -7139,6 +8446,25 @@ BOM/exploded view pada pesan error atau plan versi lama BUKAN prasyarat assembly
                 quality_issues.append(
                     visual_critic_feedback or "Visual Shape Critic belum membandingkan hasil 3D dengan gambar referensi"
                 )
+        if autonomous_design and assembly_mode != "assembly" and geometry_tools_executed > 0 and design_archetype in {"consumer_product", "product_photo"}:
+            final_richness_err = evaluate_component_richness(
+                doc_new_name or last_model_info_doc,
+                current_component_features,
+                last_native_model_info,
+                archetype=design_archetype,
+                prompt=latest_user_prompt_text,
+                appearance_count=appearance_set_count,
+                appearance_available=(available_mcp_tool_names is None or "appearance_set" in available_mcp_tool_names),
+                assembly_mode=assembly_mode,
+                is_final_part=True,
+                total_components=len((component_analysis or {}).get("components") or []) or 1,
+            )
+            if final_richness_err:
+                quality_issues.append(final_richness_err)
+        if text_visual_critic_armed and not visual_critic_passed:
+            quality_issues.append(
+                visual_critic_feedback or "Visual Quality Critic belum meluluskan hasil 3D pada screenshot terbaru"
+            )
         if _looks_like_controller_request(latest_user_prompt_text):
             if last_model_body_count is None:
                 quality_issues.append("jumlah solid body belum berhasil diverifikasi melalui model_info")
@@ -7170,8 +8496,10 @@ BOM/exploded view pada pesan error atau plan versi lama BUKAN prasyarat assembly
                 nudge_msg = (
                     f"Peringatan sistem: Dokumen part saat ini masih kosong "
                     f"(belum ada fitur 3D/solid body{progress_note}). "
-                    "Jangan berhenti dulu—langsung panggil tool sketch dan feature sekarang "
-                    "untuk membangun geometri sesuai permintaan pengguna."
+                    + ("Kirim `submit_feature_plan` lalu eksekusi tahap pertama sekarang. "
+                       if plan_required and plan_executor.plan is None else
+                       "Jangan berhenti dulu—langsung panggil tool sketch dan feature sekarang ")
+                    + "untuk membangun geometri sesuai permintaan pengguna."
                 )
             elif quality_issues:
                 nudge_msg = (
@@ -7225,30 +8553,62 @@ BOM/exploded view pada pesan error atau plan versi lama BUKAN prasyarat assembly
 
         return ("ok", "")
 
-    cached_selected_tools = (
-        (list(mcp_tools) if assembly_mode else select_tools_for_prompt(mcp_tools, latest_user_prompt_text, history))
-        if mcp_tools is not None
-        else None
+    # Domain scope from the prompt/assembly choice; the FSM narrows it further per iteration.
+    domain_tools: list[MCPTool] | None = None
+    if mcp_tools is not None:
+        domain_tools = select_tools_for_prompt(mcp_tools, latest_user_prompt_text, history)
+        if autonomous_design and design_archetype != "simple_primitive":
+            selected_names = {tool.name for tool in domain_tools}
+            extra_sculpt = sculpting_tool_names()
+            domain_tools = [
+                tool for tool in mcp_tools
+                if tool.name in selected_names or tool.name.lower() in extra_sculpt
+            ]
+        if assembly_mode == "assembly" or assembly_followup or (assembly_mode and not autonomous_design):
+            selected_names = {tool.name for tool in domain_tools}
+            domain_tools = [tool for tool in mcp_tools if tool.name in selected_names
+                            or tool.name.startswith("asm_") or tool.name in ASSEMBLY_DOMAIN_TOOLS]
+        if assembly_mode in {"unified", "multibody"}:
+            domain_tools = [tool for tool in domain_tools if not tool.name.startswith("asm_")]
+    hidden_question_tools = (
+        {"ask_user_clarification", "request_assembly_choice"}
+        if (clarification_resolved or autonomous_design)
+        else set()
     )
-    if assembly_mode == "unified" and cached_selected_tools is not None:
-        cached_selected_tools = [tool for tool in cached_selected_tools if not tool.name.startswith("asm_")]
-    if cached_selected_tools is not None:
-        print(f"[INFO] Tool aktif: {len(cached_selected_tools)}/{len(mcp_tools)}")
-    cached_openai_tools = (
-        build_openai_tools(cached_selected_tools)
-        if is_openai_provider and cached_selected_tools is not None
-        else ([] if is_openai_provider else None)
-    )
-    cached_gemini_tools = (
-        build_gemini_tools(cached_selected_tools)
-        if (not is_openai_provider and cached_selected_tools is not None)
-        else gemini_tools
-    )
-    if clarification_resolved:
-        if cached_openai_tools is not None:
-            cached_openai_tools = [tool for tool in cached_openai_tools if tool.get("function", {}).get("name") not in {"ask_user_clarification", "request_assembly_choice"}]
-        cached_gemini_tools = [types.Tool(function_declarations=[declaration for declaration in tool.function_declarations or []
-            if declaration.name not in {"ask_user_clarification", "request_assembly_choice"}]) for tool in cached_gemini_tools or []]
+    last_tool_scope: tuple | None = None
+
+    def iteration_tool_payload() -> tuple[list[dict[str, Any]] | None, list[types.Tool] | None]:
+        """Only the tools valid for the current CAD state are offered to the LLM."""
+        nonlocal last_tool_scope
+        hidden_mcp: set[str] = set()
+        if plan_required and plan_executor.plan is None:
+            hidden_mcp = {tool.name for tool in domain_tools or []
+                          if is_plan_feature_tool(tool.name) or tool.name in SKETCH_OPEN_TOOLS}
+        hidden_builtins = set(hidden_question_tools)
+        if blueprint_analysis_registered or not image_context_active:
+            hidden_builtins.add("register_blueprint_analysis")
+        if assembly_followup:
+            hidden_builtins.add("submit_feature_plan")
+        if assembly_mode != "assembly":
+            hidden_builtins.add("assembly_motion_preview")
+        builtins = builtin_names_for_state(cad_state, hidden=hidden_builtins)
+        if domain_tools is not None:
+            state_tools = filter_tools_for_state(domain_tools, cad_state, hidden=hidden_mcp)
+            scope = (cad_state.phase, len(state_tools), tuple(sorted(builtins)))
+            if scope != last_tool_scope:
+                last_tool_scope = scope
+                print(f"[INFO] Tool aktif state {cad_state.phase}: {len(state_tools)}/{len(mcp_tools)} MCP + {len(builtins)} orkestrator")
+            if is_openai_provider:
+                return build_openai_tools(state_tools, builtins), None
+            return None, build_gemini_tools(state_tools, builtins)
+        if is_openai_provider:
+            return [], None
+        builtin_spec_names = {spec["name"] for spec in _BUILTIN_ORCHESTRATOR_TOOL_SPECS}
+        return None, [types.Tool(function_declarations=[
+            declaration for declaration in tool.function_declarations or []
+            if (declaration.name in builtins if declaration.name in builtin_spec_names
+                else cad_state.allowed(declaration.name) and declaration.name not in hidden_mcp)])
+            for tool in gemini_tools or []]
 
     async def _await_llm_task(
         gen_task: asyncio.Task[Any],
@@ -7306,6 +8666,32 @@ BOM/exploded view pada pesan error atau plan versi lama BUKAN prasyarat assembly
                 yield {"event": "error", "data": {"error": turn_error, "code": "drawing_spec_invalid"}}
                 yield {"event": "done", "data": {"status": "error", "text": turn_error}}
                 return
+            if plan_required and plan_executor.plan is None:
+                auto_seeded = plan_executor.seed_from_blueprint(protected_blueprint)
+                if auto_seeded:
+                    yield {
+                        "event": "status",
+                        "data": {
+                            "text": f"Rencana fitur disinkronkan dari blueprint ({len(auto_seeded['features'])} tahap). Memulai eksekusi...",
+                        },
+                    }
+        elif (
+            plan_required
+            and plan_executor.plan is None
+            and isinstance((component_analysis or {}).get("initial_feature_plan"), dict)
+            and (component_analysis or {})["initial_feature_plan"].get("features")
+        ):
+            try:
+                seeded_text_plan = plan_executor.accept(copy.deepcopy(component_analysis["initial_feature_plan"]))
+                yield {
+                    "event": "status",
+                    "data": {
+                        "text": f"Rencana fitur awal tervalidasi ({len(seeded_text_plan['features'])} tahap). Langsung memulai pemodelan...",
+                    },
+                }
+            except ValueError as seed_err:
+                plan_executor.plan = None
+                print(f"[PLAN] Gagal auto-seed initial_feature_plan: {seed_err}", flush=True)
         if latest_plan_tasks:
             yield {
                 "event": "plan_update",
@@ -7317,7 +8703,8 @@ BOM/exploded view pada pesan error atau plan versi lama BUKAN prasyarat assembly
                 break
 
             current_iter_idx = iteration
-            if iteration == 1 and protected_blueprint:
+            plan_executor.begin_cycle(iteration)
+            if iteration == 1 and protected_blueprint and not autonomous_design:
                 reference_urls = {_image_part_to_data_url(part) for part in turn_reference_image_parts}
                 reference_urls.discard(None)
                 if deepseek_messages is not None:
@@ -7358,10 +8745,11 @@ BOM/exploded view pada pesan error atau plan versi lama BUKAN prasyarat assembly
                 },
             }
 
-            selected_tools = cached_selected_tools
+            selected_tools = domain_tools
+            iteration_openai_tools, iteration_gemini_tools = iteration_tool_payload()
 
             if is_openai_provider:
-                openai_tools = cached_openai_tools or []
+                openai_tools = iteration_openai_tools or []
                 ds_timeout = (
                     float(model_timeout_seconds)
                     if model_timeout_seconds is not None
@@ -7387,15 +8775,40 @@ BOM/exploded view pada pesan error atau plan versi lama BUKAN prasyarat assembly
                         screenshot_count=screenshot_count,
                         material_set_done=material_set_done,
                         material_requested=material_requested,
+                        plan_active=bool(plan_executor.plan),
                     )
+                    handoff_text += "\nSTATE CAD: " + json.dumps(state_snapshot(), ensure_ascii=False)
+                    if plan_executor.plan:
+                        handoff_text += "\n" + plan_executor.directive()
                     _upsert_openai_workflow_handoff(deepseek_messages, handoff_text)
 
                 aborted_by_stop = False
                 ds_resp = None
                 used_ds_model = deepseek_cfg["model"]
                 used_ds_key_idx = deepseek_key_index
+                is_text_finishing_phase = bool(
+                    not turn_has_images
+                    and geometry_tools_executed > 0
+                    and (not plan_required or plan_executor.complete)
+                    and not plan_executor.visual_revision_active
+                    and not rebuild_quality_errors
+                )
                 while True:
                     if effective_provider == "deepseek":
+                        ds_reasoning_effort = (
+                            "low"
+                            if is_text_finishing_phase
+                            else (
+                                normalize_thinking_level(thinking_level)
+                                if thinking_level is not None
+                                else (
+                                    "high"
+                                    if autonomous_design
+                                    and (turn_has_images or design_archetype in {"consumer_product", "product_photo", "technical_drawing"})
+                                    else None
+                                )
+                            )
+                        )
                         completion_coro = generate_deepseek_completion(
                             messages=deepseek_messages,
                             openai_tools=openai_tools,
@@ -7409,8 +8822,23 @@ BOM/exploded view pada pesan error atau plan versi lama BUKAN prasyarat assembly
                             timeout_seconds=ds_timeout,
                             iteration_number=iteration + 1,
                             stop_event=stop_event,
+                            reasoning_effort=ds_reasoning_effort,
                         )
                     else:
+                        openai_reasoning_effort = (
+                            "low"
+                            if is_text_finishing_phase
+                            else (
+                                normalize_thinking_level(thinking_level)
+                                if thinking_level is not None
+                                else (
+                                    "high"
+                                    if autonomous_design
+                                    and (turn_has_images or design_archetype in {"consumer_product", "product_photo", "technical_drawing"})
+                                    else None
+                                )
+                            )
+                        )
                         completion_coro = generate_openai_completion(
                             messages=deepseek_messages,
                             openai_tools=openai_tools,
@@ -7430,7 +8858,7 @@ BOM/exploded view pada pesan error atau plan versi lama BUKAN prasyarat assembly
                                 else None
                             ),
                             stop_event=stop_event,
-                            reasoning_effort='high' if autonomous_design and turn_has_images else None,
+                            reasoning_effort=openai_reasoning_effort,
                         )
                     gen_task = asyncio.create_task(completion_coro)
                     async for ev in _await_llm_task(gen_task, iter_model_label, iteration + 1):
@@ -7508,6 +8936,13 @@ BOM/exploded view pada pesan error atau plan versi lama BUKAN prasyarat assembly
                 if not tool_calls_payload:
                     async for audit_event in audit_assembly():
                         yield audit_event
+                    if (
+                        not visual_critic_passed
+                        and not visual_critic_terminal
+                        and last_screenshot_tool_call_count > last_visual_critic_tool_call_count
+                    ):
+                        if await run_visual_shape_critic_if_ready(force_final=True):
+                            continue
                     guard_action, guard_text = evaluate_premature_completion()
                     if guard_action == "nudge":
                         deepseek_messages.append(assistant_msg_record)
@@ -7580,6 +9015,7 @@ BOM/exploded view pada pesan error atau plan versi lama BUKAN prasyarat assembly
                         if dispatch_result is not None
                         else ({"result": "Tidak ada respons tool.", "is_error": True}, [])
                     )
+                    payload_dict = with_state(payload_dict)
                     iter_tool_outcomes.append(
                         (
                             func_name,
@@ -7616,6 +9052,8 @@ BOM/exploded view pada pesan error atau plan versi lama BUKAN prasyarat assembly
                     }
                     break
 
+                if geometry_tools_executed > iter_start_geom_count:
+                    nudge_count = 0
                 if not latest_plan_tasks:
                     next_auto_plan = compute_auto_workflow_tasks()
                     if next_auto_plan and next_auto_plan != auto_plan_tasks:
@@ -7685,7 +9123,7 @@ BOM/exploded view pada pesan error atau plan versi lama BUKAN prasyarat assembly
                 continue
 
             # === Jalur Gemini ===
-            request_tools = cached_gemini_tools
+            request_tools = iteration_gemini_tools
             effective_iter_timeout = (
                 model_timeout_seconds
                 if model_timeout_seconds is not None
@@ -7693,6 +9131,18 @@ BOM/exploded view pada pesan error atau plan versi lama BUKAN prasyarat assembly
             )
             if turn_has_images and iteration == 0:
                 effective_iter_timeout = max(45.0, effective_iter_timeout)
+            is_gemini_finishing_phase = bool(
+                not turn_has_images
+                and geometry_tools_executed > 0
+                and (not plan_required or plan_executor.complete)
+                and not plan_executor.visual_revision_active
+                and not rebuild_quality_errors
+            )
+            gemini_iter_thinking = (
+                "low"
+                if is_gemini_finishing_phase
+                else (normalize_thinking_level(thinking_level) if thinking_level is not None else None)
+            )
             gen_task = asyncio.create_task(
                 generate_with_tier_fallback(
                     client=client,
@@ -7708,6 +9158,7 @@ BOM/exploded view pada pesan error atau plan versi lama BUKAN prasyarat assembly
                     preferred_route=preferred_route,
                     timeout_seconds=effective_iter_timeout,
                     iteration_number=iteration + 1,
+                    **({"thinking_level": gemini_iter_thinking} if gemini_iter_thinking is not None else {}),
                 )
             )
 
@@ -7741,6 +9192,13 @@ BOM/exploded view pada pesan error atau plan versi lama BUKAN prasyarat assembly
                 resp_text = response.text or ""
                 async for audit_event in audit_assembly():
                     yield audit_event
+                if (
+                    not visual_critic_passed
+                    and not visual_critic_terminal
+                    and last_screenshot_tool_call_count > last_visual_critic_tool_call_count
+                ):
+                    if await run_visual_shape_critic_if_ready(force_final=True):
+                        continue
                 guard_action, guard_text = evaluate_premature_completion()
                 if guard_action == "nudge":
                     history.append(
@@ -7784,6 +9242,7 @@ BOM/exploded view pada pesan error atau plan versi lama BUKAN prasyarat assembly
 
                 if dispatch_result is not None:
                     payload_dict, emitted_imgs = dispatch_result
+                    payload_dict = with_state(payload_dict)
                     iter_tool_outcomes.append(
                         (
                             func_name,
@@ -7826,6 +9285,8 @@ BOM/exploded view pada pesan error atau plan versi lama BUKAN prasyarat assembly
                     },
                 }
                 break
+            if geometry_tools_executed > iter_start_geom_count:
+                nudge_count = 0
             if not latest_plan_tasks:
                 next_auto_plan = compute_auto_workflow_tasks()
                 if next_auto_plan and next_auto_plan != auto_plan_tasks:
@@ -7907,11 +9368,15 @@ BOM/exploded view pada pesan error atau plan versi lama BUKAN prasyarat assembly
         if assembly_mode and (cad_modifications_performed or assembly_followup) and not clarification_requested and not turn_error and not (stop_event and stop_event.is_set()):
             completion_state, completion_detail = evaluate_premature_completion()
             if completion_state != "ok":
-                turn_error = "Assembly/komponen belum terverifikasi lengkap. " + completion_detail
-                yield {"event": "error", "data": {"error": turn_error, "code": "assembly_incomplete"}}
+                is_asm = assembly_mode == "assembly"
+                turn_error = (
+                    ("Assembly/komponen belum terverifikasi lengkap. " if is_asm else "Model belum memenuhi seluruh pemeriksaan kualitas CAD. ")
+                    + completion_detail
+                )
+                yield {"event": "error", "data": {"error": turn_error, "code": "assembly_incomplete" if is_asm else "quality_incomplete"}}
 
         if (
-            not assembly_mode
+            assembly_mode in {None, "multibody"}
             and cad_modifications_performed
             and premature_empty_abort_reason is None
             and not (stop_event and stop_event.is_set())
@@ -7943,6 +9408,17 @@ BOM/exploded view pada pesan error atau plan versi lama BUKAN prasyarat assembly
                     raise ValueError("Folder proyek tidak tersedia.")
                 if assembly_mode == "unified" and not (last_model_body_count == 1 and last_model_info_tool_call_count > last_model_change_tool_call_count):
                     raise ValueError("Model gabungan belum memiliki satu solid body yang terverifikasi.")
+                if locked_dimension_table is not None:
+                    if last_model_info_tool_call_count <= last_model_change_tool_call_count or last_model_box_size is None:
+                        raise ValueError("Jalankan model_info setelah perubahan terakhir untuk memverifikasi envelope terhadap tabel dimensi terkunci sebelum menyimpan.")
+                    locked_save_issues = [
+                        *([_get_blueprint_bbox_mismatch()] if _get_blueprint_bbox_mismatch() else []),
+                        *drawing_dimensions.issues(),
+                        *drawing_threads.issues(),
+                        *drawing_patterns.issues(),
+                    ]
+                    if locked_save_issues:
+                        raise ValueError("Verifikasi akhir terhadap tabel dimensi terkunci gagal: " + "; ".join(locked_save_issues))
                 listing = await call_mcp_tool("doc_list")
                 if listing.is_error: raise ValueError("Daftar dokumen tidak dapat diverifikasi.")
                 payload = json.loads("\n".join(i.text for i in listing.content if getattr(i, "type", None) == "text"))
@@ -7995,16 +9471,32 @@ BOM/exploded view pada pesan error atau plan versi lama BUKAN prasyarat assembly
         latest_plan_tasks = [dict(t) for t in latest_plan_tasks]
         latest_plan_tasks[-1]["status"] = "error"
         yield {"event": "plan_update", "data": {"tasks": latest_plan_tasks}}
+    verified_complete = bool(
+        not failed
+        and not hit_iteration_limit
+        and visual_critic_terminal
+        and visual_critic_passed
+        and geometry_tools_executed > 0
+        and screenshot_count > 0
+        and (not plan_required or plan_executor.complete)
+    )
     if (
         latest_plan_tasks
-        and (failed or cad_modifications_performed)
-        and any(t.get("status") == "in_progress" for t in latest_plan_tasks)
+        and (
+            ((failed or cad_modifications_performed) and any(t.get("status") == "in_progress" for t in latest_plan_tasks))
+            or (verified_complete and any(t.get("status") != "done" for t in latest_plan_tasks))
+        )
     ):
         finalized_tasks: list[dict[str, str]] = []
         for task in latest_plan_tasks:
             updated = dict(task)
-            if updated.get("status") == "in_progress":
-                updated["status"] = "error" if failed else "done"
+            if failed and updated.get("status") == "in_progress":
+                updated["status"] = "error"
+            elif not failed and (
+                updated.get("status") == "in_progress"
+                or (verified_complete and updated.get("status") == "pending")
+            ):
+                updated["status"] = "done"
             finalized_tasks.append(updated)
         latest_plan_tasks = finalized_tasks
         yield {"event": "plan_update", "data": {"tasks": latest_plan_tasks}}

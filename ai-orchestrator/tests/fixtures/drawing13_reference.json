@@ -1,0 +1,218 @@
+{
+  "title": "Drawing13_reference",
+  "summary": "Referensi callout Drawing 13: alas, lubang bertingkat, dinding tangen, bahu kepala dan rusuk.",
+  "mode": "unified",
+  "units": "mmgs",
+  "assumptions": [],
+  "components": [
+    {
+      "doc_name": "D13_Reference_Verified",
+      "quantity": 1,
+      "features": [
+        {
+          "id": "base_plate",
+          "op": "plate_or_flange_base",
+          "label": "Membuat pelat alas 82x38x10 mm dengan sudut depan R14",
+          "merge": true,
+          "params": {
+            "plane": "top",
+            "thickness_mm": 10,
+            "depth_2d_mm": 38,
+            "front_corner_radius_mm": 14,
+            "width_mm": 82
+          },
+          "appearance": {
+            "color_rgb": [
+              176,
+              132,
+              64
+            ],
+            "transparency": 0.0
+          }
+        },
+        {
+          "id": "mount_holes_through",
+          "op": "hole_pattern",
+          "label": "Melubangi 2 lubang baut tembus \u00d810 mm pada alas",
+          "merge": null,
+          "params": {
+            "end": "through_all",
+            "depth_mm": 10,
+            "hole_center_u_mm": 27,
+            "count": 2,
+            "layout": "points",
+            "points_3d": [
+              [
+                -27,
+                10,
+                -5
+              ],
+              [
+                27,
+                10,
+                -5
+              ]
+            ],
+            "normal_axis": "y",
+            "face_elevation_mm": 10,
+            "hole_center_v_mm": 6,
+            "diameter_mm": 10
+          },
+          "appearance": null
+        },
+        {
+          "id": "mount_holes_counterbore",
+          "op": "hole_pattern",
+          "label": "Membuat 2 counterbore \u00d820 mm kedalaman 2 mm pada alas",
+          "merge": null,
+          "params": {
+            "diameter_mm": 20,
+            "points_3d": [
+              [
+                -27,
+                10,
+                -5
+              ],
+              [
+                27,
+                10,
+                -5
+              ]
+            ],
+            "hole_center_u_mm": 27,
+            "depth_mm": 2,
+            "hole_center_v_mm": 6,
+            "end": "blind",
+            "normal_axis": "y",
+            "layout": "points",
+            "count": 2,
+            "face_elevation_mm": 10,
+            "direction": "reverse"
+          },
+          "appearance": null
+        },
+        {
+          "id": "upright_web",
+          "op": "tangent_lug_or_ear",
+          "label": "Membuat dinding kuping tegak R19 tebal 10 mm",
+          "merge": true,
+          "params": {
+            "plane": "front",
+            "base_width_mm": 82,
+            "base_v_mm": 10,
+            "center_u_mm": 0,
+            "center_v_mm": 58,
+            "outer_radius_mm": 19,
+            "thickness_mm": 10,
+            "offset_plane_mm": 9,
+            "direction": "normal"
+          },
+          "appearance": {
+            "color_rgb": [
+              176,
+              132,
+              64
+            ],
+            "transparency": 0.0
+          }
+        },
+        {
+          "id": "rear_head_boss",
+          "op": "extrude",
+          "label": "Menambahkan boss kepala belakang \u00d838 mm tebal 2 mm",
+          "merge": true,
+          "params": {
+            "on": "front",
+            "direction": "normal",
+            "depth_mm": 2,
+            "diameter_mm": 38,
+            "center_x_mm": 0,
+            "offset_plane_mm": 19,
+            "entities": [
+              {
+                "diameterMm": 38,
+                "center": [
+                  0,
+                  58
+                ],
+                "kind": "circle"
+              }
+            ]
+          },
+          "appearance": {
+            "color_rgb": [
+              176,
+              132,
+              64
+            ],
+            "transparency": 0.0
+          }
+        },
+        {
+          "id": "head_bore",
+          "op": "hole",
+          "label": "Melubangi bore utama \u00d822 mm tembus kepala",
+          "merge": null,
+          "params": {
+            "hole_center_u_mm": 0,
+            "on": "front",
+            "offset_plane_mm": 21,
+            "depth_mm": 12,
+            "direction": "reverse",
+            "center": [
+              0,
+              58
+            ],
+            "diameter_mm": 22,
+            "end": "through_all",
+            "hole_center_v_mm": 58
+          },
+          "appearance": null
+        },
+        {
+          "id": "center_rib",
+          "op": "triangular_gusset",
+          "label": "Membuat rusuk penguat segitiga tengah tebal 10 mm",
+          "merge": true,
+          "params": {
+            "toe_u_mm": 19,
+            "base_v_mm": 10,
+            "plane": "right",
+            "top_v_mm": 40,
+            "mid_plane": true,
+            "angle_deg": 46.97493401088198,
+            "thickness_mm": 10,
+            "offset_plane_mm": 0,
+            "wall_u_mm": -9
+          },
+          "appearance": {
+            "color_rgb": [
+              176,
+              132,
+              64
+            ],
+            "transparency": 0.0
+          }
+        }
+      ],
+      "appearances": [
+        {
+          "target": "@part",
+          "color_rgb": [
+            176,
+            132,
+            64
+          ],
+          "transparency": 0.0
+        }
+      ],
+      "material": null,
+      "envelope_mm": {
+        "x": 82.0,
+        "y": 77.0,
+        "z": 40.0
+      }
+    }
+  ],
+  "assembly": null
+}

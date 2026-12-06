@@ -33,6 +33,7 @@ namespace SigerCadAddin
 
         public bool ConnectToSW(object ThisSW, int Cookie)
         {
+            Interlocked.Exchange(ref _disposed, 0);
             try
             {
                 LogStage("ConnectToSW started.");

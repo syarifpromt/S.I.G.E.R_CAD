@@ -14,8 +14,10 @@ ai-orchestrator/.cache/
 *.sqlite3
 *.log
 
-# Scratch / temporary scripts
+# Scratch / temporary scripts & local SOLIDWORKS benchmark outputs
 tmp_*.py
+~$*
+benchmarks/
 
 # Python Virtual Environments & cache
 .venv/

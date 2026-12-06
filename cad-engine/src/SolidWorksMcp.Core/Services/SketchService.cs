@@ -350,7 +350,8 @@ public sealed class SketchService(SwSession session)
                 if (e.MinorRadiusMm > e.MajorRadiusMm) throw SwException.InvalidArgument($"{a}: minorRadiusMm must not exceed majorRadiusMm.");
                 break;
             case "spline":
-                if (e.Points is null || e.Points.Length < 2) throw SwException.InvalidArgument($"{a} (spline) needs at least 2 'points'.");
+                if (e.Points is null || e.Points.Length < (e.Closed == true ? 3 : 2))
+                    throw SwException.InvalidArgument($"{a} (spline) needs at least {(e.Closed == true ? 3 : 2)} 'points'.");
                 break;
             case "point":
                 if (e.At is null) throw SwException.InvalidArgument($"{a} (point) needs 'at'.");
@@ -487,7 +488,9 @@ public sealed class SketchService(SwSession session)
             }
             case "spline":
             {
-                var pts = e.Points!.Select((p, k) => c.P(p, $"points[{k}]")).SelectMany(p => new[] { p.X, p.Y, p.Z }).ToArray();
+                var raw = e.Points!.Select((p, k) => c.P(p, $"points[{k}]")).ToList();
+                var ptList = OrganicCurveMath.PrepareSplinePoints(raw, e.Closed == true, Tol);
+                var pts = ptList.SelectMany(p => new[] { p.X, p.Y, p.Z }).ToArray();
                 made = sm.CreateSpline2(pts, true);
                 break;
             }

@@ -43,6 +43,27 @@ class DrawingDimensionChecks:
         self.checked.clear()
         return None
 
+    def register_locked_table(self, locked_table):
+        """Register locked component envelopes (when all 3 axes are proven) for final model_info checks."""
+        if not isinstance(locked_table, dict) or not locked_table.get("locked"):
+            return None
+        rows = []
+        for env in locked_table.get("envelope_bindings") or []:
+            vals = [env.get("length_mm"), env.get("width_mm"), env.get("height_mm")]
+            if all(isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(v) and v > 0 for v in vals):
+                rows.append({
+                    "component": env["component"],
+                    "length": float(vals[0]),
+                    "width": float(vals[1]),
+                    "height": float(vals[2]),
+                })
+        if rows:
+            for item in rows:
+                key = _document(item["component"])
+                self.expected[key] = sorted([item["length"], item["width"], item["height"]])
+                self.checked.discard(key)
+        return None
+
     def check(self, document, box):
         key = _document(document)
         self.checked.discard(key)
@@ -102,6 +123,29 @@ class DrawingThreadChecks:
     def invalidate(self, document):
         self.receipts = [r for r in self.receipts if r["doc"] != _document(document)]
 
+    def register_locked_table(self, locked_table):
+        """Ensure every locked thread callout from the OCR table is verified before saving."""
+        if not isinstance(locked_table, dict) or not locked_table.get("locked"):
+            return
+        existing_keys = {
+            (_document(r.get("component")), tuple(r.get("size") or ()))
+            for r in self.requirements
+        }
+        for item in locked_table.get("locked_threads") or []:
+            dia = item.get("diameter_mm")
+            pitch = item.get("pitch_mm")
+            size = [float(dia), float(pitch)] if dia and pitch else None
+            key = (_document(item.get("component")), tuple(size or ()))
+            if size and key not in existing_keys:
+                self.requirements.append({
+                    "label": item.get("raw_text") or item.get("size") or "Ulir terkunci",
+                    "component": item.get("component"),
+                    "size": size,
+                    "depth": item.get("length_mm"),
+                    "optional_depth": item.get("length_mm") is None,
+                })
+                existing_keys.add(key)
+
     def issues(self):
         issues = []
         remaining = list(self.receipts)
@@ -109,17 +153,193 @@ class DrawingThreadChecks:
             component = requirement["component"]
             label = f"{component or 'komponen belum ditentukan'}: {requirement['label']}"
             depth = requirement["depth"]
-            if (not component or not requirement["size"] or isinstance(depth, bool)
-                    or not isinstance(depth, (int, float)) or not math.isfinite(depth) or depth <= 0):
+            optional_depth = bool(requirement.get("optional_depth"))
+            has_depth = not isinstance(depth, bool) and isinstance(depth, (int, float)) and math.isfinite(depth) and depth > 0
+            if not component or not requirement["size"] or (not optional_depth and not has_depth):
                 issues.append(f"Spesifikasi ulir belum lengkap ({label}); isi component, size Mdiameterxpitch dan depthMm dari gambar, klarifikasi bila tidak terbaca")
                 continue
             match = next((receipt for receipt in remaining
                           if receipt["doc"] == _document(component)
                           and receipt["size"] == requirement["size"]
-                          and isinstance(receipt["depth"], (int, float))
-                          and abs(receipt["depth"] - depth) <= 0.1), None)
+                          and (not has_depth or (isinstance(receipt["depth"], (int, float)) and abs(receipt["depth"] - depth) <= 0.1))), None)
             if match is None:
                 issues.append(f"Ulir belum dibuat/terverifikasi ({label}); jalankan feature_thread dengan ukuran, pitch, panjang dan dokumen sesuai gambar. Nama fitur/cosmetic thread tidak cukup")
+            else:
+                remaining.remove(match)
+        return issues
+
+
+def _sketch_circle_diameters(entities):
+    diameters = []
+    for item in entities or []:
+        if not isinstance(item, dict):
+            continue
+        if item.get("construction") or item.get("forConstruction"):
+            continue
+        kind = str(item.get("kind") or item.get("type") or "").strip().lower()
+        if kind != "circle":
+            continue
+        dia = None
+        for key in ("diameterMm", "diameter", "d"):
+            val = item.get(key)
+            if isinstance(val, (int, float)) and not isinstance(val, bool) and math.isfinite(val) and val > 0:
+                dia = float(val)
+                break
+        if dia is None:
+            for key in ("radiusMm", "radius", "r"):
+                val = item.get(key)
+                if isinstance(val, (int, float)) and not isinstance(val, bool) and math.isfinite(val) and val > 0:
+                    dia = float(val) * 2.0
+                    break
+        if dia is not None:
+            diameters.append(dia)
+    return diameters
+
+
+def _frame_axis(frame):
+    normal = (frame or {}).get("normal") if isinstance(frame, dict) else None
+    if not isinstance(normal, list) or len(normal) != 3:
+        return None
+    try:
+        nx, ny, nz = (float(v) for v in normal)
+    except (TypeError, ValueError):
+        return None
+    length = math.sqrt(nx * nx + ny * ny + nz * nz)
+    if length <= 0:
+        return None
+    for axis, comp in (("x", nx), ("y", ny), ("z", nz)):
+        if abs(comp) / length >= 0.99:
+            return axis
+    return None
+
+
+class DrawingPatternChecks:
+    """Verify locked pattern counts (and hole/PCD consistency when provided) against native execution receipts."""
+
+    def __init__(self, receipts=None):
+        self.requirements = []
+        self.receipts = list(receipts or [])
+        self._last_hole_diameter = {}
+
+    def register_locked_table(self, locked_table):
+        if not isinstance(locked_table, dict) or not locked_table.get("locked"):
+            return
+        self.requirements = [
+            {
+                "id": item.get("id") or "PAT",
+                "component": item.get("component"),
+                "count": int(item["count"]),
+                "hole_diameter_mm": item.get("hole_diameter_mm"),
+                "pcd_mm": item.get("pcd_mm"),
+                "equally_spaced": bool(item.get("equally_spaced")),
+                "label": item.get("target_feature") or "pola lubang/fitur",
+            }
+            for item in (locked_table.get("locked_patterns") or [])
+            if isinstance(item, dict) and isinstance(item.get("count"), int) and item["count"] >= 2
+        ]
+
+    def record(self, tool, args, payload, *, document=None, sketch_entities=None, sketch_frame=None, paired_axes=None):
+        if not isinstance(args, dict):
+            return
+        doc = _document((payload.get("doc") if isinstance(payload, dict) else None) or document or args.get("doc"))
+        if tool in {"feature_pattern_circular", "feature_pattern_linear", "sketch_pattern"}:
+            cnt = args.get("count")
+            if isinstance(cnt, (int, float)) and int(cnt) >= 2:
+                self.receipts.append({
+                    "doc": doc,
+                    "tool": tool,
+                    "count": int(cnt),
+                    "angle_deg": args.get("angleDeg"),
+                    "diameter_mm": None,
+                })
+        elif tool == "feature_hole":
+            pts = args.get("points")
+            dia = args.get("diameterMm")
+            if isinstance(pts, list) and len(pts) >= 2:
+                self.receipts.append({
+                    "doc": doc,
+                    "tool": tool,
+                    "count": len(pts),
+                    "angle_deg": None,
+                    "diameter_mm": dia,
+                })
+            elif isinstance(dia, (int, float)) and math.isfinite(dia) and dia > 0:
+                self._last_hole_diameter[doc] = float(dia)
+        elif tool == "feature_extrude" and bool(args.get("cut")):
+            dias = _sketch_circle_diameters(sketch_entities)
+            if len(dias) >= 2:
+                clusters = []
+                for d in dias:
+                    placed = False
+                    for cluster in clusters:
+                        if abs(cluster[0] - d) <= 0.15:
+                            cluster.append(d)
+                            placed = True
+                            break
+                    if not placed:
+                        clusters.append([d])
+                for cluster in clusters:
+                    if len(cluster) >= 2:
+                        self.receipts.append({
+                            "doc": doc,
+                            "tool": "feature_extrude_multi_circle",
+                            "count": len(cluster),
+                            "angle_deg": None,
+                            "diameter_mm": sum(cluster) / len(cluster),
+                        })
+            elif len(dias) == 1:
+                self._last_hole_diameter[doc] = dias[0]
+                end_mode = str(args.get("end") or "").strip().lower()
+                axis = _frame_axis(sketch_frame)
+                valid_axes = {str(a).lower() for a in (paired_axes or ())}
+                if end_mode in {"through_all", "through_all_both"} and axis and axis in valid_axes:
+                    self.receipts.append({
+                        "doc": doc,
+                        "tool": "feature_extrude_coaxial_pair",
+                        "count": 2,
+                        "angle_deg": None,
+                        "diameter_mm": dias[0],
+                    })
+        elif tool == "feature_mirror":
+            self.receipts.append({
+                "doc": doc,
+                "tool": "feature_mirror",
+                "count": 2,
+                "angle_deg": None,
+                "diameter_mm": self._last_hole_diameter.get(doc),
+            })
+
+    def invalidate(self, document):
+        target = _document(document)
+        self.receipts = [r for r in self.receipts if r["doc"] != target]
+        self._last_hole_diameter.pop(target, None)
+
+    def issues(self):
+        issues = []
+        remaining = list(self.receipts)
+        for req in self.requirements:
+            comp = _document(req.get("component"))
+            match = next(
+                (
+                    r for r in remaining
+                    if r["doc"] == comp
+                    and r["count"] == req["count"]
+                    and (
+                        req["hole_diameter_mm"] is None
+                        or r["diameter_mm"] is None
+                        or abs(float(r["diameter_mm"]) - float(req["hole_diameter_mm"])) <= 0.15
+                    )
+                ),
+                None,
+            )
+            if match is None:
+                hole_note = f" Ø{req['hole_diameter_mm']:g} mm" if req.get("hole_diameter_mm") else ""
+                pcd_note = f" pada PCD Ø{req['pcd_mm']:g} mm" if req.get("pcd_mm") else ""
+                issues.append(
+                    f"Pola terkunci {req['component']}: {req['count']}x {req['label']}{hole_note}{pcd_note} "
+                    "belum dieksekusi/terverifikasi (gunakan feature_pattern_circular/linear, feature_hole multi-titik, "
+                    "multi-lingkaran dalam satu sketch cut, atau feature_mirror sesuai jumlah terkunci)"
+                )
             else:
                 remaining.remove(match)
         return issues
